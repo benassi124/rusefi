@@ -70,6 +70,12 @@ Related (full engine configs, not just snippets):
   `ALS (simple antilag strategy)LUA_MAPS.txt` — minimal antilag with Lua-side
   fuel/ignition maps.
 - `quickshift.txt` — flat-shift / quickshifter ignition-cut on a digital input.
+- `air-shifter.lua` — RPM-based automatic air shifter (upshift only): per-gear
+  shift RPM script curve, fires the built-in Torque Reduction cut and a solenoid
+  output together and holds the solenoid for the per-gear cut time; the gear
+  comes from the gear position sensor voltage and the script's own per-gear
+  voltage windows. Written for the Harley M8 Gen2 (hd81); setup guide in
+  `air-shifter.md`.
 
 ### Drive-by-wire / actuators
 - `DBW-controller.txt` — closed-loop electronic throttle controller written in

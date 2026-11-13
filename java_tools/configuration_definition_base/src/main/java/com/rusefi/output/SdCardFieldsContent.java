@@ -57,10 +57,12 @@ public class SdCardFieldsContent {
     }
 
     private void appendFields(ReaderState state, ConfigStructure structure, String namePrefix, String expression) {
+        // name of the generated C struct that all offsets of this live data entry are counted from
+        String structName = structure.getName();
         PerFieldWithStructuresIterator.Strategy strategy = new PerFieldWithStructuresIterator.Strategy() {
             @Override
             public String process(ReaderState state, ConfigField configField, String prefix, int currentPosition, PerFieldWithStructuresIterator perFieldWithStructuresIterator) {
-                String line = processOutput(configField, prefix, currentPosition, perFieldWithStructuresIterator, namePrefix, expression);
+                String line = processOutput(configField, prefix, currentPosition, perFieldWithStructuresIterator, namePrefix, expression, structName);
                 java.util.Optional<String> key = java.util.Optional.ofNullable(conditional);
                 collectedFieldsMap.computeIfAbsent(key, k -> new ArrayList<>()).add(line);
                 return line;
@@ -77,16 +79,29 @@ public class SdCardFieldsContent {
         structureStartingTsPosition = iterator.loop(structureStartingTsPosition);
     }
 
-    private String processOutput(ConfigField configField, String prefix, int currentPosition, PerFieldWithStructuresIterator perFieldWithStructuresIterator, String namePrefix, String expression) {
+    private String processOutput(ConfigField configField, String prefix, int currentPosition, PerFieldWithStructuresIterator perFieldWithStructuresIterator, String namePrefix, String expression, String structName) {
         if (configField.isUnusedField())
             return "";
 
         String name = configField.getOriginalArrayName();
 
-        return getLine(configField, prefix, namePrefix, prefix + name, expression, isPtr, conditional, currentPosition, perFieldWithStructuresIterator, structureStartingTsPosition);
+        return getLine(configField, prefix, namePrefix, prefix + name, expression, isPtr, conditional, currentPosition, perFieldWithStructuresIterator, structureStartingTsPosition, structName);
     }
 
-    private static String getLine(ConfigField configField, String prefix, String outputNamePrefix, String name, String expression, Boolean isPtr, String conditional, int currentPosition, PerFieldWithStructuresIterator perFieldWithStructuresIterator, int structureStartingTsPosition) {
+    /**
+     * A bit can not be referenced by address, so a bit log field is described as "this struct, that many bytes in,
+     * bit number N". The offset is counted from the first byte of the generated live data struct, and that is
+     * NOT the first byte of the object the expression names when that object is a class which only derives from
+     * the struct: an engine module keeps its struct behind its vtable pointers (IdleController: two of them).
+     * Passing the module itself made the firmware read every bit of such a module a few bytes early, out of
+     * whatever field happens to sit there. The explicit cast makes the compiler do the base class adjustment,
+     * the same way live_data.cpp gets its pointers for TunerStudio.
+     */
+    static String getBitOwner(String structName, String expression, boolean isPtr) {
+        return "static_cast<const " + structName + "&>(" + (isPtr ? "*" : "") + expression + ")";
+    }
+
+    private static String getLine(ConfigField configField, String prefix, String outputNamePrefix, String name, String expression, Boolean isPtr, String conditional, int currentPosition, PerFieldWithStructuresIterator perFieldWithStructuresIterator, int structureStartingTsPosition, String structName) {
         String humanName = DataLogConsumer.getHumanGaugeName(outputNamePrefix, prefix, configField, "");
 
         String categoryStr = configField.getCategory();
@@ -108,7 +123,7 @@ public class SdCardFieldsContent {
                 throw new IllegalStateException(humanName + " seems broken: " + currentPosition + " vs " + structureStartingTsPosition);
             return
                 "\t{" +
-                (isPtr ? "*" : "") + expression +
+                getBitOwner(structName, expression, isPtr) +
                 ", " + offsetWithinCurrentStructure +
                 ", " + perFieldWithStructuresIterator.bitState.get() + ", "
                 + humanName +

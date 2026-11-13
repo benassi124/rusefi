@@ -76,6 +76,22 @@ loggers runs, chosen by `engineConfiguration->sdTriggerLog`:
   1-byte additive checksum.
 - The field list is the generated `log_fields_generated.h`; count is reported by
   `sdinfo` as "SD card fields".
+- How a field finds its value (`MLG::Entries::Field`, `mlg_field.h`): a scalar is
+  the address of the member itself (`engine->x.member`). A bit has no address, so
+  it is "this struct, N bytes in, bit K", with N counted from the first byte of
+  the generated live data struct. The generator (`SdCardFieldsContent.java`)
+  therefore hands over the struct, not its owner:
+  `{static_cast<const idle_state_s&>(engine->module<IdleController>().unmock()), 12, 3, ...}`.
+  An engine module keeps its struct behind its vtable pointers (4 bytes per
+  pointer on the ECU), so the module's own address would make every bit of that
+  module come out of a neighbouring field or of the vtable pointer itself. That
+  was the case for the idle, fan, boost, knock, prime, fuel computer and lambda
+  monitor bits in every firmware built before the fix of 2026-11-13: SD logs
+  WRITTEN BY SUCH A BUILD hold garbage in those channels, whenever they were
+  recorded, so go by the firmware version in the log and not by its date
+  (TunerStudio logs were always right, `live_data.cpp` converts pointers properly).
+  `mlg_field.h` now refuses a non-standard-layout owner at compile time. The
+  simulator builds this list with consteval / constinit as the firmware does.
 - Write rate: `sdCardLogFrequency` Hz, clamped to 1..250, paced with
   `chThdSleepUntilWindowed()` in `mlgLogger()`.
 - `f_sync` runs only every `F_SYNC_FREQUENCY` (10) lines, not per line.

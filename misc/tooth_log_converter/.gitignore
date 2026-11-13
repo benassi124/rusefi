@@ -1,3 +1,7 @@
 *.teeth
 *.csv
 log_convert
+build/
+dist/
+*.sal
+__pycache__/

@@ -250,19 +250,19 @@ public class LiveDataProcessorTest {
                 "\t{engine->outputChannels.oootempC, \"Temperature\", \"C\", 0},\n" +
                 "\t{engine->outputChannels.oooesr, \"ESR\", \"ohm\", 0},\n" +
                 "\t{engine->outputChannels.lua.fuelMult, \"Lua: Fuel mult\", \"\", 0},\n" +
-                "\t{engine->outputChannels, 8, 0, \"lua.clutchUpState\", \"\"},\n" +
-                "\t{engine->outputChannels, 8, 1, \"lua.brakePedalState\", \"\"},\n" +
-                "\t{engine->outputChannels, 8, 2, \"lua.disableDecelerationFuelCutOff\", \"\"},\n" +
-                "\t{engine->outputChannels, 8, 3, \"lua.torqueReductionState\", \"\"},\n" +
+                "\t{static_cast<const output_state_s&>(engine->outputChannels), 8, 0, \"lua.clutchUpState\", \"\"},\n" +
+                "\t{static_cast<const output_state_s&>(engine->outputChannels), 8, 1, \"lua.brakePedalState\", \"\"},\n" +
+                "\t{static_cast<const output_state_s&>(engine->outputChannels), 8, 2, \"lua.disableDecelerationFuelCutOff\", \"\"},\n" +
+                "\t{static_cast<const output_state_s&>(engine->outputChannels), 8, 3, \"lua.torqueReductionState\", \"\"},\n" +
                 "\t{engine->zutputChannels.zoooTC, \"Temature\", \"C\", 0},\n" +
                 "#if WB_THINGY\n" +
                 "\t{engine->wbo1.tempC, \"wb1WBO: Temperature\", \"C\", 0, \"cate\"},\n" +
-                "\t{engine->wbo1, 4, 0, \"wb1bitName1\", \"\"},\n" +
-                "\t{engine->wbo1, 4, 1, \"wb1bitName2\", \"\"},\n" +
+                "\t{static_cast<const wideband_state_s&>(engine->wbo1), 4, 0, \"wb1bitName1\", \"\"},\n" +
+                "\t{static_cast<const wideband_state_s&>(engine->wbo1), 4, 1, \"wb1bitName2\", \"\"},\n" +
                 "\t{engine->wbo1.esr, \"wb1WBO: ESR\", \"ohm\", 0},\n" +
                 "\t{engine->wbo2.tempC, \"wb2WBO: Temperature\", \"C\", 0, \"cate\"},\n" +
-                "\t{engine->wbo2, 4, 0, \"wb2bitName1\", \"\"},\n" +
-                "\t{engine->wbo2, 4, 1, \"wb2bitName2\", \"\"},\n" +
+                "\t{static_cast<const wideband_state_s&>(engine->wbo2), 4, 0, \"wb2bitName1\", \"\"},\n" +
+                "\t{static_cast<const wideband_state_s&>(engine->wbo2), 4, 1, \"wb2bitName2\", \"\"},\n" +
                 "\t{engine->wbo2.esr, \"wb2WBO: ESR\", \"ohm\", 0},\n" +
                 "#endif\n" +
                 "};\n",

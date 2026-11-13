@@ -46,20 +46,20 @@ public class SdCardFieldsGeneratorTest {
             "\t{test->reference.fue2lMult, \"Lua: Fuel mult\", \"\", 0},\n" +
             "\t{test->reference.rpmAcceleration, \"dRPM\", \"RPM/s\", 2},\n" +
             "\t{test->reference.lua.fuelMult, \"Lua: Fuel mult\", \"\", 0},\n" +
-            "\t{test->reference, 24, 0, \"lua.clutchUpState\", \"\"},\n" +
-            "\t{test->reference, 24, 1, \"lua.brakePedalState\", \"\"},\n" +
-            "\t{test->reference, 24, 2, \"lua.disableDecelerationFuelCutOff\", \"\"},\n" +
-            "\t{test->reference, 24, 3, \"lua.torqueReductionState\", \"\"},\n" +
+            "\t{static_cast<const output_channels_s&>(test->reference), 24, 0, \"lua.clutchUpState\", \"\"},\n" +
+            "\t{static_cast<const output_channels_s&>(test->reference), 24, 1, \"lua.brakePedalState\", \"\"},\n" +
+            "\t{static_cast<const output_channels_s&>(test->reference), 24, 2, \"lua.disableDecelerationFuelCutOff\", \"\"},\n" +
+            "\t{static_cast<const output_channels_s&>(test->reference), 24, 3, \"lua.torqueReductionState\", \"\"},\n" +
             "\t{test->reference.speedToRpmRatio, \"ra\", \"value\", 0},\n", actor, false);
     }
 
     @Test
     public void bitAndAlignment() {
         String expectedOutput = "\t{test->reference.RPMValue, \"feee\", \"RPM\", 2},\n" +
-            "\t{test->reference, 4, 0, \"sd_logging_internal\", \"\"},\n" +
+            "\t{static_cast<const output_channels_s&>(test->reference), 4, 0, \"sd_logging_internal\", \"\"},\n" +
             "\t{test->reference.Value, \"feee\", \"RPM\", 2},\n" +
-            "\t{test->reference, 12, 0, \"sd_logging2\", \"\"},\n" +
-            "\t{test->reference, 12, 1, \"sd_logging3\", \"\"},\n";
+            "\t{static_cast<const output_channels_s&>(test->reference), 12, 0, \"sd_logging2\", \"\"},\n" +
+            "\t{static_cast<const output_channels_s&>(test->reference), 12, 1, \"sd_logging3\", \"\"},\n";
 
         processAndAssert("struct_no_prefix output_channels_s\n" +
                 "uint16_t autoscale RPMValue;feee;\"RPM\",1, 0, 0, 8000, 2\n" +
@@ -70,6 +70,28 @@ public class SdCardFieldsGeneratorTest {
                 "end_struct", expectedOutput, readerState -> {
 
         }, false);
+    }
+
+    /**
+     * A bit is described as "this struct, that many bytes in, bit N", so the struct itself has to be handed over,
+     * not the class which derives from it: engine modules keep their struct behind their vtable pointers.
+     * The pointer flavour (isPtr) is how engine modules are referenced: {@code *engine->module<FanControl1>()}
+     */
+    @Test
+    public void bitOfPointerOwner() {
+        processAndAssert("struct_no_prefix fan_control_s\n" +
+                "bit cranking\n" +
+                "bit notRunning\n" +
+                "uint8_t tempAlive\n" +
+                "bit radiatorFanStatus\n" +
+                "end_struct",
+            "\t{static_cast<const fan_control_s&>(*test->reference), 0, 0, \"cranking\", \"\"},\n" +
+                "\t{static_cast<const fan_control_s&>(*test->reference), 0, 1, \"notRunning\", \"\"},\n" +
+                "\t{test->reference->tempAlive, \"tempAlive\", \"\", 0},\n" +
+                "\t{static_cast<const fan_control_s&>(*test->reference), 8, 0, \"radiatorFanStatus\", \"\"},\n",
+            readerState -> {
+
+            }, true);
     }
 
     @Test

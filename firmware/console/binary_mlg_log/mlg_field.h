@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #include <rusefi/scaled_channel.h>
 
@@ -63,6 +64,15 @@ public:
 	}
 
 	// Bit channel
+	//
+	// A bit has no address of its own, so it is described as "this struct, bitsBlockOffset bytes in, bit bitNumber".
+	// bitsBlockOffset is counted from the first byte of the generated live data struct (idle_state_s, fan_control_s...),
+	// so toRead must be that struct itself - NOT the class that owns it. An engine module derives from its struct
+	// behind its vtable pointers (IdleController: IIdleController, EngineModule, then idle_state_s), so the address of
+	// the module is 4, 8 or more bytes before its struct, and every bit would be read out of a neighbouring field.
+	// The generated log_fields_generated.h therefore passes static_cast<const xxx_s&>(owner); the static_assert below
+	// rejects an owner that was passed without that cast: for a standard-layout type, and only for one, offsets
+	// counted from the object's first byte are the offsets of its (only) data-holding struct.
 	template <typename TValue>
 	LOG_FIELD_CONSTNESS_SPECIFIER_METHODS Field(
 		TValue& toRead,
@@ -83,6 +93,8 @@ public:
 		, m_bitsBlockOffset(bitsBlockOffset)
 		, m_bitNumber(bitNumber)
     {
+		static_assert(std::is_standard_layout_v<TValue>,
+			"bit log field: pass the generated live data struct (static_cast<const xxx_s&>(owner)), not the class deriving from it");
     }
 
 	constexpr size_t getSize() const { return m_size; }
