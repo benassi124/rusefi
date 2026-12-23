@@ -60,9 +60,9 @@ class VeAutotuneTest {
             context.setOfflineMode(true);
             context.setIniFileModelForOffline(ini);
             context.fireConfigImageChanged(image());
-            VeAutotunePane pane = new VeAutotunePane(context);
+            VeAutotunePane pane = new VeAutotunePane(context, VeOldLimits.node());
             pane.refresh();
-            assertEquals(2, pane.tables.getTabCount());
+            assertEquals(2, pane.tableView.tableCount());
             assertFalse(pane.collect.isEnabled());
             Map<String, Double> frame = new HashMap<>();
             frame.put("load", 30.0);
@@ -72,19 +72,22 @@ class VeAutotuneTest {
             frame.put("rpm", 10.0);
             pane.showFrame(frame);
             pane.collect.setSelected(true);
-            for (int i = 0; i < VeAutotune.MIN_SAMPLES; i++) {
+            for (int i = 0; i < VeAutotuneTestModel.FULL_FRAMES; i++) {
                 pane.showFrame(frame);
             }
             assertEquals("Filtered", pane.status.getText());
             pane.collect.setSelected(false);
             assertFalse(pane.apply.isEnabled());
             frame.put("rpm", 20.0);
-            pane.collect.setSelected(true);
-            for (int i = 0; i < VeAutotune.MIN_SAMPLES; i++) {
-                pane.showFrame(frame);
-            }
+            VeAutotuneTestModel.collect(pane, frame, VeAutotuneTestModel.FULL_FRAMES);
+            pane.showFrame(frame);
             assertEquals("Collecting", pane.status.getText());
             pane.collect.setSelected(false);
+            // The last collected points still wait for their wideband reading.
+            assertFalse(pane.apply.isEnabled());
+            for (int i = 0; i < 10; i++) {
+                pane.showFrame(frame);
+            }
             assertTrue(pane.apply.isEnabled());
             pane.refresh();
             assertFalse(pane.apply.isEnabled());
@@ -95,8 +98,8 @@ class VeAutotuneTest {
     void independentBanksShareInterpolatedTarget() throws IniParsingException {
         IniFileModel ini = model();
         ConfigurationImage image = image();
-        VeAutotune first = new VeAutotune(ini, image, ini.getVeAnalyzeMaps().get(0));
-        VeAutotune second = new VeAutotune(ini, image, ini.getVeAnalyzeMaps().get(1));
+        VeAutotune first = VeOldLimits.tune(new VeAutotune(ini, image, ini.getVeAnalyzeMaps().get(0)));
+        VeAutotune second = VeOldLimits.tune(new VeAutotune(ini, image, ini.getVeAnalyzeMaps().get(1)));
         Map<String, Double> frame = new HashMap<>();
         frame.put("rpm", 20.0);
         frame.put("load", 30.0);
@@ -107,20 +110,22 @@ class VeAutotuneTest {
         assertFalse(second.sample(frame, true));
         frame.put("ego2", 97.0);
         assertTrue(first.sample(frame, false));
-        for (int i = 0; i < VeAutotune.MIN_SAMPLES; i++) {
-            assertEquals(80, first.proposal(0, 1));
+        for (int i = 0; i < VeAutotuneTestModel.FULL_FRAMES; i++) {
+            if (i < VeAutotune.MIN_WEIGHT) {
+                assertEquals(80, first.proposal(0, 1).newVe);
+            }
             assertTrue(first.sample(frame, true));
             assertTrue(second.sample(frame, true));
         }
         assertEquals(1, first.desired, 1e-6);
-        assertEquals(84, first.proposal(0, 1), 1e-6);
-        assertEquals(97, second.proposal(0, 1), 1e-6);
+        assertEquals(84, first.proposal(0, 1).newVe, 1e-6);
+        assertEquals(97, second.proposal(0, 1).newVe, 1e-6);
         assertEquals(80, image.getContent()[5]);
         first.apply(image);
         second.apply(image);
         assertArrayEquals(new byte[]{80, 84, 80, 80, 100, 97, 100, 100}, image.getRange(4, 8));
         image.getContent()[16] = 1;
-        VeAutotune afr = new VeAutotune(ini, image, ini.getVeAnalyzeMaps().get(0));
+        VeAutotune afr = VeOldLimits.tune(new VeAutotune(ini, image, ini.getVeAnalyzeMaps().get(0)));
         frame.put("afr1", 10.0);
         assertTrue(afr.sample(frame, false));
         assertEquals(10, afr.desired, 1e-6);
