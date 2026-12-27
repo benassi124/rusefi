@@ -130,6 +130,11 @@ public class TuningPane {
     private TextGaugeStrip gaugeStrip;
     /** Accumulated tune edits across all dialogs for this session. Field so offline seeding can set it. */
     private final AtomicReference<ConfigurationImage> sessionImage = new AtomicReference<>();
+    /**
+     * [tag:ve_burn] The link {@link #sessionImage} was read from or written to, never just the one connected now; null
+     * for a tune that belongs to none. On the EDT.
+     */
+    private BinaryProtocol tuneLink;
     /** Single-element holder for the currently displayed menu key. Field so the connect handler can access it. */
     private final AtomicReference<String> currentKey = new AtomicReference<>();
     /** [tag:unburned_marks] Re-marks the menu pages whenever the tune being edited is replaced. */
@@ -181,6 +186,7 @@ public class TuningPane {
         BinaryProtocol initialBp = uiContext.getBinaryProtocol();
         if (baseline == null && initialBp != null && initialBp.getControllerConfiguration() != null) {
             baseline = initialBp.getControllerConfiguration().clone();
+            tuneLink = initialBp;
         }
         if (baseline != null) {
             left.refreshExpressions(baseline);
@@ -243,6 +249,7 @@ public class TuningPane {
                 sessionImage.set(pending);
             } else if (sessionImage.get() == null) {
                 sessionImage.set(ecuImage.clone());
+                tuneLink = bp;
             }
 
             currentKey.set(subMenu.getKey());
@@ -348,6 +355,7 @@ public class TuningPane {
                                 toolbar.onDisconnect();
                                 assert newImage != null;
                                 sessionImage.set(newImage.clone());
+                                tuneLink = bp;
                                 String key = currentKey.get();
                                 right.update(key, ini, sessionImage.get());
                             });
@@ -367,6 +375,16 @@ public class TuningPane {
         // Without clearing sessionImage, the old board's image would be used as the diff
         // baseline in uploadChangesWithoutBurn — but that's fine because on reconnect
         // we re-seed from the ECU below.
+        // [tag:ve_burn] A tab's Burn that landed takes no later failure. Later: a page that fails after the main one
+        // is reported in the same event.
+        uiContext.addTuneBurnListener(image -> {
+            Consumer<String> done = burnFailed;
+            SwingUtilities.invokeLater(() -> {
+                if (burnFailed == done) {
+                    burnFailed = null;
+                }
+            });
+        });
         connectionStatusListener = isConnected -> {
             if (!isConnected) {
                 SwingUtilities.invokeLater(() -> {
@@ -421,7 +439,10 @@ public class TuningPane {
                     uiContext.setOfflineMode(false);
                     uiContext.setWorkingSecondaryTunePages(java.util.Collections.emptyMap());
                     toolbar.onEcuConnected();
+                    // [tag:ve_burn] A Burn from before this connection says nothing about the ECU on this one.
+                    tabBurnFailed(TuningToolbarWidget.CONNECTION_CHANGED);
                     sessionImage.set(bp.getControllerConfiguration().clone());
+                    tuneLink = bp;
                     toolbar.adoptConnectedBaseline(sessionImage.get(), replacingOfflineTune);
                     left.refreshExpressions(sessionImage.get());
                     String key = currentKey.get();
@@ -561,6 +582,7 @@ public class TuningPane {
             return false;
         }
         toolbar.adoptRemoteTune(workingImage, burnedBaseline);
+        tuneLink = protocol;
         left.refreshExpressions(workingImage);
         right.update(currentKey.get(), uiContext.iniFileState.getIniFileModel(), sessionImage.get());
         uiContext.fireConfigImageChanged(sessionImage.get());
@@ -870,6 +892,7 @@ public class TuningPane {
             if (current == null) {
                 return false;
             }
+            tuneLink = bp;
         }
         ConfigurationImage edited = current.clone();
         edit.accept(edited);
@@ -983,7 +1006,58 @@ public class TuningPane {
     }
 
     public void setErrorHandler(Consumer<String> errorHandler) {
-        toolbar.setErrorHandler(errorHandler);
+        toolbar.setErrorHandler(message -> {
+            // [tag:ve_burn] The toolbar's words for a Burn that failed; all others stay loud.
+            if (burnFailed != null && message.startsWith("Failed to burn tune")) {
+                tabBurnFailed(message);
+            } else {
+                errorHandler.accept(message);
+            }
+        });
+    }
+
+    /** [tag:ve_burn] Told why the Burn another tab asked for failed; null while none of theirs is out. */
+    private Consumer<String> burnFailed;
+
+    private void tabBurnFailed(String why) {
+        Consumer<String> failed = burnFailed;
+        burnFailed = null;
+        if (failed != null) {
+            failed.accept(why);
+        }
+    }
+
+    /** [tag:ve_burn] A Burn, Tuning's own or another tab's, is not through yet. */
+    public boolean isBurnInProgress() {
+        return toolbar.isBurnInProgress();
+    }
+
+    /**
+     * [tag:ve_burn] On the EDT: false while the working tune is not the connected ECU's, as from the moment a new link
+     * is up until its tune is taken in. True where nothing can be sent anyway: no link, a closed one, offline, no tune.
+     */
+    public boolean holdsConnectedTune() {
+        BinaryProtocol bp = uiContext.getBinaryProtocol();
+        return bp == null || bp.isClosed() || uiContext.isOfflineMode() || sessionImage.get() == null || bp == tuneLink;
+    }
+
+    /**
+     * [tag:ve_burn] The toolbar's Burn for another tab, which always sends the burn packet, and only to the link the
+     * working tune belongs to. A failure goes to that tab instead of the error handler.
+     * @param failed gets the reason, on the EDT, when the Burn is not sent or fails
+     */
+    public void burnToEcu(Consumer<String> failed) {
+        if (toolbar.isBurnInProgress()) {
+            failed.accept("Another burn is still running.");
+            return;
+        }
+        // An object of its own for every Burn, so that the listener of an earlier one does not clear it.
+        burnFailed = why -> failed.accept(why);
+        toolbar.burnForTab(right, tuneLink, this::tabBurnFailed);
+        if (!toolbar.isBurnInProgress()) {
+            tabBurnFailed("Tuning takes no burn now: not connected, a tune review, a firmware update, or a remote "
+                + "session without editing.");
+        }
     }
 
     public void setDialogOwner(Window owner) {
@@ -1075,6 +1149,7 @@ public class TuningPane {
         // Seed the session image so the onSelect handler has a base image to render against
         // (offline mode has no BinaryProtocol/ECU image to fall back to).
         sessionImage.set(image.clone());
+        tuneLink = null;
         toolbar.setBaselineImage(image.clone());
         // Remember which .ini these edits belong to so a different-signature ECU can migrate them.
         offlineIni = uiContext.iniFileState.getIniFileModel();
@@ -1153,6 +1228,7 @@ public class TuningPane {
                 SwingUtilities.invokeLater(() -> {
                     uiContext.setOfflineMode(false);
                     toolbar.onEcuConnected();
+                    tuneLink = bp;
                     toolbar.setBaselineImage(toWrite.clone());
                     uiContext.fireConfigImageChanged(toWrite);
                 });
@@ -1203,6 +1279,7 @@ public class TuningPane {
                 uiContext.setOfflineMode(false);
                 toolbar.onEcuConnected();
                 sessionImage.set(merged.clone());
+                tuneLink = bp;
                 toolbar.setBaselineImage(merged.clone());
                 String key = currentKey.get();
                 right.update(key, targetIni, sessionImage.get());
