@@ -58,9 +58,14 @@ final class VeStatusStrip extends JPanel {
     /** What the operator must read whole at once, whatever the font: the kept lines are measured by these. */
     private static final String[] PROBLEMS = {VeAutotunePane.LEAN_ADDING, VeAutotunePane.LEAN_NO_MORE,
         VeAutotunePane.TRIMS_CHANGED_LINE};
-    /** The longest a card says while it learns: in the column, whose words grow faster than its width. */
-    private static final String[] LEARNING = {"0.5 % lean, " + VeAutotunePane.learningLine(false, 0).text,
-        VeAutotunePane.learningLine(false, 1).text};
+    /**
+     * [tag:ve_card_on_target] The longest a card says while it learns, the words of a preview included. Which of them
+     * needs the most lines at a width depends on the font.
+     */
+    private static final String[] LEARNING = {"on target, " + VeAutotunePane.learningLine(false, 0).text,
+        "88 % rich, " + VeAutotunePane.learningLine(false, 0).text,
+        "88 % lean, " + VeAutotunePane.learningLine(false, 0).text,
+        "0.8 % lean, " + VeAutotunePane.learningLine(false, 0).text, VeAutotunePane.learningLine(false, 1).text};
     private static final int MIN_ROWS = 2;
     /** Space between two cards at 100 %. */
     static final int GAP = 6;
@@ -187,9 +192,9 @@ final class VeStatusStrip extends JPanel {
     }
 
     /**
-     * [tag:ve_sentence_lines] How many sentence lines each arrangement keeps, so that every problem, and in the column
-     * what a card says while it learns, reads whole at its full size in any font. They follow the widths and the font,
-     * never the sentence shown, so nothing moves when a problem comes. The console's font on Windows keeps
+     * [tag:ve_sentence_lines] How many sentence lines each arrangement keeps, so that every problem, and what a card
+     * says while it learns, reads whole at its full size in any font. They follow the widths and the font, never the
+     * sentence shown, so nothing moves when a problem comes. The console's font on Windows keeps
      * {@link #SENTENCE_LINES}, and one over the table; a wider font ({@link #widerThanConsole}) the lines it needs, in
      * a strip those from {@link VeCockpit#STRIP_WHOLE_FROM} on.
      */
@@ -225,17 +230,19 @@ final class VeStatusStrip extends JPanel {
         inlineLines = 1;
         if (widerThanConsole(base)) {
             FontMetrics large = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * SENTENCE_SCALE * grown));
-            int text = column - Math.round((12 + 10) * grown * VeCellTarget.unit());
-            columnLines = lines(large, text, lines(large, text, columnLines, PROBLEMS), LEARNING);
+            // The card's margins, each a whole number of pixels as the card takes them.
+            int text = column - Math.round(12 * grown * VeCellTarget.unit())
+                - Math.round(10 * grown * VeCellTarget.unit());
+            columnLines = lines(large, text, columnLines);
             // Side by side: the card's margins, icon, name and reading leave the rest to the sentence.
             int taken = px(14) + px(10) + Math.round(base.getSize2D() * SENTENCE_SCALE) + 4 + px(6) + names
                 + 2 * px(12);
             int targetWidth = target.stringWidth("target 88.8");
             int strip = taken + Math.max(targetWidth, numbers(base, READING_SCALE_STRIP, unit));
             if (stripWidth > 0) {
-                stripLines = lines(sentence, stripWidth - strip, stripLines, PROBLEMS);
+                stripLines = lines(sentence, stripWidth - strip, stripLines);
                 inlineLines = lines(sentence, inlineWidth - taken - targetWidth - px(10)
-                    - numbers(base, READING_SCALE_INLINE, unit), inlineLines, PROBLEMS);
+                    - numbers(base, READING_SCALE_INLINE, unit), inlineLines);
             }
         }
         int kept = isGeneral() ? inline ? 1 : SENTENCE_LINES : inline ? inlineLines : horizontal ? stripLines
@@ -274,11 +281,13 @@ final class VeStatusStrip extends JPanel {
             + unit.stringWidth("AFR");
     }
 
-    /** The lines the longest of these takes at this width, at least this many. */
-    private int lines(FontMetrics metrics, int width, int least, String... sentences) {
+    /** The lines the longest problem or learning sentence takes at this width, at least this many. */
+    private int lines(FontMetrics metrics, int width, int least) {
         int lines = least;
-        for (String sentence : sentences) {
-            lines = Math.max(lines, ruler.wrapped(sentence, metrics, width).size());
+        for (String[] sentences : new String[][]{PROBLEMS, LEARNING}) {
+            for (String sentence : sentences) {
+                lines = Math.max(lines, ruler.wrapped(sentence, metrics, width).size());
+            }
         }
         return lines;
     }

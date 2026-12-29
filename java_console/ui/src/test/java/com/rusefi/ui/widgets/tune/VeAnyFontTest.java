@@ -26,6 +26,14 @@ public class VeAnyFontTest {
     private static final double CONSOLE = 26.15;
     private static final String[] PROBLEMS = {VeAutotunePane.LEAN_ADDING, VeAutotunePane.LEAN_NO_MORE,
         VeAutotunePane.TRIMS_CHANGED_LINE};
+    /**
+     * [tag:ve_card_on_target] [tag:ve_range_edge] What a learning card says at the most: how far off it reads, and a
+     * mixture further off than one reading measures.
+     */
+    private static final String[] LEARNING = {"on target, learning (preview, nothing is written)",
+        "44 % rich, learning (preview, nothing is written)", "88 % lean, learning (preview, nothing is written)",
+        "0.8 % lean, learning (preview, nothing is written)", VeAutotunePane.learningLine(false, 1).text,
+        VeAutotunePane.learningLine(true, 1).text};
 
     private static Font machineFont() {
         Font font = UIManager.getFont("Label.font");
@@ -34,15 +42,18 @@ public class VeAnyFontTest {
 
     /** Runs {@code body} on the event thread with this label font, and puts the look's own back. */
     private static void withFont(Font font, Runnable body) throws Exception {
-        SwingUtilities.invokeAndWait(() -> {
-            // Null when the font was the look and feel's own: that value put back would stay over every later theme.
-            Object own = UIManager.put("Label.font", new FontUIResource(font));
-            try {
-                body.run();
-            } finally {
-                UIManager.put("Label.font", own);
-            }
-        });
+        SwingUtilities.invokeAndWait(() -> withFontHere(font, body));
+    }
+
+    /** {@link #withFont} for a caller on the event thread. */
+    private static void withFontHere(Font font, Runnable body) {
+        // Null when the font was the look and feel's own: that value put back would stay over every later theme.
+        Object own = UIManager.put("Label.font", new FontUIResource(font));
+        try {
+            body.run();
+        } finally {
+            UIManager.put("Label.font", own);
+        }
     }
 
     private static Font stretched(double width, double scale) {
@@ -74,9 +85,8 @@ public class VeAnyFontTest {
             VeAutotuneScreenTest.assertWhole(strip.rows.get(0), where + problem);
             assertEquals(height, strip.getPreferredSize().height, where + "the cards keep their height: " + problem);
         }
-        // [tag:ve_card_on_target] What a learning card says at the most.
-        for (String learning : new String[]{"on target, learning", "44 % rich, learning", "0.9 % lean, learning"}) {
-            strip.show(0, new VeStatus.Line(VeStatus.Level.OFF_TARGET, learning + " (preview, nothing is written)"),
+        for (String learning : LEARNING) {
+            strip.show(0, new VeStatus.Line(VeStatus.Level.OFF_TARGET, learning),
                 new VeStatusStrip.Reading("AFR", "15.4", "12.7"));
             VeAutotuneScreenTest.assertWhole(strip.rows.get(0), where + learning);
             assertEquals(height, strip.getPreferredSize().height, where + "the cards keep their height: " + learning);
@@ -86,7 +96,7 @@ public class VeAnyFontTest {
     @Test
     void everyProblemReadsWholeInTheColumnTheStripAndOverTheTable() throws Exception {
         for (double width : WIDTHS) {
-            for (double scale : new double[]{1, 1.5}) {
+            for (double scale : new double[]{1, 1.25, 1.5}) {
                 withFont(stretched(width, scale), () -> {
                     float unit = VeCellTarget.unit();
                     String at = "x" + width + " at " + scale + ", ";
@@ -130,6 +140,72 @@ public class VeAnyFontTest {
                     showsEveryProblemWhole(strip.cylinders, at + "over the table: ");
                     assertEquals(strip.cylinders.inlineHeight(), strip.cylinders.getPreferredSize().height, at);
                 });
+            }
+        }
+    }
+
+    /**
+     * [tag:ve_sentence_lines] Which sentence needs the most lines changes every few pixels of the strip's width: so at
+     * every width a strip has, in the font of plain Java, in the console's, and in the wider and narrower ones.
+     */
+    @Test
+    void everySentenceReadsWholeAtEveryWidthOfTheStrip() throws Exception {
+        for (double scale : new double[]{1, 1.25, 1.5}) {
+            Font own = machineFont();
+            withFont(own.deriveFont((float) (own.getSize2D() * scale)), VeAnyFontTest::readsWholeAtEveryWidth);
+            for (double width : WIDTHS) {
+                withFont(stretched(width, scale), VeAnyFontTest::readsWholeAtEveryWidth);
+            }
+            VeTestFonts.inTheConsole(() -> {
+                Font console = machineFont();
+                withFontHere(console.deriveFont((float) (console.getSize2D() * scale)),
+                    VeAnyFontTest::readsWholeAtEveryWidth);
+            });
+        }
+    }
+
+    private static void readsWholeAtEveryWidth() {
+        Font font = UIManager.getFont("Label.font");
+        float unit = VeCellTarget.unit();
+        // The console's font on Windows, and one no wider, keeps two lines at every width: they hold every sentence
+        // from a 1280 pixel screen at 150 % on.
+        int from = VeStatusStrip.widerThanConsole(font) ? VeCockpit.STRIP_WHOLE_FROM : Math.round(1240 / 1.5f);
+        VeCockpit cockpit = cockpit(false);
+        VeStatusStrip strip = cockpit.cylinders;
+        for (int width = Math.round(from * unit); width < VeCockpit.WIDE_FROM * unit; width += Math.round(3 * unit)) {
+            strip.setInline(false);
+            cockpit.setSize(width, 1);
+            cockpit.setSize(width, cockpit.getPreferredSize().height);
+            cockpit.doLayout();
+            readsWhole(strip, font + ", strip " + width + ": ");
+            strip.setInline(true);
+            strip.setSize(width, strip.getPreferredSize().height);
+            readsWhole(strip, font + ", over the table " + width + ": ");
+        }
+    }
+
+    private static void readsWhole(VeStatusStrip strip, String where) {
+        VeStatusStrip.Row row = strip.rows.get(0);
+        strip.show(0, new VeStatus.Line(VeStatus.Level.WAITING, "Collecting"),
+            new VeStatusStrip.Reading("AFR", "15.4", "12.7"));
+        strip.doLayout();
+        row.doLayout();
+        int kept = row.text.reservedLines();
+        int height = strip.getPreferredSize().height;
+        for (String[] sentences : new String[][]{PROBLEMS, LEARNING}) {
+            for (String sentence : sentences) {
+                strip.show(0, new VeStatus.Line(VeStatus.Level.DANGER, sentence),
+                    new VeStatusStrip.Reading("AFR", "15.4", "12.7"));
+                row.doLayout();
+                List<String> lines = row.text.wrapped(row.text.getFontMetrics(row.text.getFont()),
+                    row.text.getWidth());
+                assertTrue(lines.size() <= kept, where + kept + " lines kept: " + lines);
+                // A card grows to so many lines and no further: the widest fonts reach that in the narrowest strips.
+                if (kept < VeMessageArea.MAX_LINES) {
+                    assertEquals(sentence, String.join(" ", lines).replace(VeMessageArea.NO_BREAK, ' '), where);
+                }
+                assertEquals(height, strip.getPreferredSize().height, where + "the cards keep their height: "
+                    + sentence);
             }
         }
     }

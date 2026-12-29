@@ -514,13 +514,13 @@ class VeAutotuneScreenTest {
         assertEquals("ECU is using a different VE value", VeAutotunePane.lowerFirst(VeRejectReason.ECU_VE_MISMATCH.text));
     }
 
-    /** The console's font at 150 %, as a 150 % font scale gives it. */
-    private static void withLargeFont(Runnable body) {
+    /** The font at this scale, as the console's font scale gives it. */
+    private static void withFontAt(float scale, Runnable body) {
         Font normal = UIManager.getFont("Label.font");
         Font base = normal != null ? normal : new JLabel().getFont();
         // Null when the font was the look and feel's own: that value put back would stay over every later theme.
         Object own = UIManager.put("Label.font",
-            new javax.swing.plaf.FontUIResource(base.deriveFont(base.getSize2D() * 1.5f)));
+            new javax.swing.plaf.FontUIResource(base.deriveFont(base.getSize2D() * scale)));
         try {
             body.run();
         } finally {
@@ -542,26 +542,34 @@ class VeAutotuneScreenTest {
             String.join(" ", lines).replace(VeMessageArea.NO_BREAK, ' '), what);
     }
 
+    /**
+     * The console draws its own 150 % in a font half as large again. Where Windows scales the display instead, Java
+     * lays the same screen out in the usual font and two thirds of the pixels; at 125 % it is in between.
+     */
     @Test
     void everyProblemLineFitsA1280PixelScreenAt150Percent() throws Exception {
-        SwingUtilities.invokeAndWait(() -> withLargeFont(VeAutotuneScreenTest::everyProblemLineFits));
-        VeTestFonts.inTheConsole(() -> withLargeFont(VeAutotuneScreenTest::everyProblemLineFits));
+        for (float scale : new float[]{1.5f, 1.25f, 1}) {
+            Runnable check = () -> withFontAt(scale, () -> everyProblemLineFits(scale));
+            SwingUtilities.invokeAndWait(check);
+            VeTestFonts.inTheConsole(check);
+        }
     }
 
-    private static void everyProblemLineFits() {
+    private static void everyProblemLineFits(float scale) {
         boolean usual = VeTestFonts.noWiderThanOnWindows(UIManager.getFont("Label.font"));
         String[] problems = {VeAutotunePane.LEAN_ADDING, VeAutotunePane.LEAN_NO_MORE,
             VeAutotunePane.TRIMS_CHANGED_LINE};
         // At 150 % a 1280 pixel screen gives the narrow arrangement: the cards between the live numbers and two
         // targets in the strip above the table. On a wider screen the cards stack in the column at the right.
         // Either way the sentence keeps the full-width lines' 1.45 x bold font and wraps whole within its lines.
+        int screen = Math.round((1280 - 24 - 16) * scale / 1.5f);
         for (boolean wide : new boolean[]{false, true}) {
             VeCockpit cockpit = new VeCockpit(new VeStatusStrip());
             cockpit.cylinders.setRows(Arrays.asList("Front", "Rear"));
             cockpit.target.show(Arrays.asList(target("Front"), target("Rear")));
             cockpit.setWide(wide);
             // The column's own width: 150 % of it in a 12 point font, a little more in Linux's 13.
-            cockpit.setSize(wide ? Math.round(VeCockpit.WIDTH * VeCellTarget.unit()) : 1280 - 24 - 16, 1);
+            cockpit.setSize(wide ? Math.round(VeCockpit.WIDTH * VeCellTarget.unit()) : screen, 1);
             cockpit.setSize(cockpit.getWidth(), wide ? 700 : cockpit.getPreferredSize().height);
             cockpit.doLayout();
             VeStatusStrip strip = cockpit.cylinders;
@@ -571,7 +579,7 @@ class VeAutotuneScreenTest {
                 strip.show(0, new VeStatus.Line(VeStatus.Level.DANGER, problem),
                     new VeStatusStrip.Reading("AFR", "15.4", "12.7"));
                 VeStatusStrip.Row row = strip.rows.get(0);
-                String where = (wide ? "column: " : "strip: ") + problem;
+                String where = scale + (wide ? " column: " : " strip: ") + problem;
                 assertWhole(row, where);
                 if (usual) {
                     assertEquals(2, row.text.reservedLines(), where + ": two lines kept");
@@ -585,11 +593,17 @@ class VeAutotuneScreenTest {
                 assertEquals(VeStatusStrip.foreground(VeStatus.Level.DANGER),
                     VeStatusStrip.fill(VeStatus.Level.DANGER), where);
             }
+            // [tag:ve_card_on_target] What a card says while it learns, the longer words of a preview included.
+            for (String far : new String[]{"on target, ", "44 % rich, ", "88 % lean, ", "0.8 % lean, "}) {
+                strip.show(0, new VeStatus.Line(VeStatus.Level.OFF_TARGET, far
+                    + VeAutotunePane.learningLine(false, 0).text), new VeStatusStrip.Reading("AFR", "15.4", "12.7"));
+                assertWhole(strip.rows.get(0), scale + (wide ? " column: " : " strip: ") + far);
+            }
             if (!wide) {
                 // Low as well as narrow, the cards take the full width over the table with one sentence line, or
                 // in a wider font those the longest problem needs: every problem fits them whole, at the same size.
                 strip.setInline(true);
-                strip.setSize(1280 - 24 - 16, strip.getPreferredSize().height);
+                strip.setSize(screen, strip.getPreferredSize().height);
                 strip.doLayout();
                 boolean oneLine = true;
                 for (String problem : problems) {

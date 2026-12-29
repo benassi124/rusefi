@@ -43,6 +43,9 @@ final class VeCockpit extends JPanel {
     /** The spacing grid at 100 %. */
     static final int SMALL = 4;
     static final int GAP = 8;
+    /** In the strip: the space above the load and above the counts, and the lines the counts take. */
+    private static final int LIVE_GAP = 2;
+    private static final int COUNTS_LINES = 3;
     static final int PAD = 12;
     /**
      * Live numbers against the console's normal font, in the column and in the strip: below the cylinders' AFR
@@ -249,7 +252,13 @@ final class VeCockpit extends JPanel {
     /** The narrow column's least height: the live numbers and the counts. */
     int sideFloor() {
         return Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height) + px(GAP)
-            + counts.getPreferredSize().height;
+            + countsHeight(sideWidth());
+    }
+
+    /** The height the counts keep at this width: an arrangement is picked by this, not by the lines they take now. */
+    private int countsHeight(int width) {
+        FontMetrics metrics = counts.getFontMetrics(counts.getFont());
+        return counts.wrapped(countsText(MOST), metrics, width).size() * metrics.getHeight();
     }
 
     /** The strip's height when it holds the cards with their sentence lines, whatever they say now. */
@@ -273,7 +282,8 @@ final class VeCockpit extends JPanel {
         Insets insets = columnInsets;
         int tiles = Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
         return insets.top + tiles + px(GAP) + cylinders.getPreferredSize().height + px(GAP)
-            + (withTarget ? px(MIN_TARGET_HEIGHT) + px(GAP) : 0) + counts.getPreferredSize().height + insets.bottom;
+            + (withTarget ? px(MIN_TARGET_HEIGHT) + px(GAP) : 0)
+            + countsHeight(columnWidth() - insets.left - insets.right) + insets.bottom;
     }
 
     /**
@@ -336,20 +346,20 @@ final class VeCockpit extends JPanel {
 
     /** "Done 35 · Still off 0 · Ride more 34 · No data yet 300". */
     static String countsText(int[] cells) {
-        return countsText(cells, 0);
+        return countsText(cells, VeCellNeed.COUNTED.length);
     }
 
-    /** The second line of the counts, the longer one, where they take two. */
-    private static String lastCounts(int[] cells) {
+    /** The first two counts, the longest line where the four take three. */
+    private static String firstCounts(int[] cells) {
         return countsText(cells, 2);
     }
 
-    /** From this one of {@link VeCellNeed#COUNTED}. A count keeps its number; a line breaks only between two counts. */
-    private static String countsText(int[] cells, int from) {
+    /** The first this many of {@link VeCellNeed#COUNTED}. A count keeps its number; a line breaks only between two. */
+    private static String countsText(int[] cells, int count) {
         StringBuilder text = new StringBuilder();
-        for (int i = from; i < VeCellNeed.COUNTED.length; i++) {
+        for (int i = 0; i < count; i++) {
             VeCellNeed.Look look = VeCellNeed.COUNTED[i];
-            text.append(i == from ? "" : " " + SEPARATOR + " ").append(look.label.replace(' ', VeMessageArea.NO_BREAK))
+            text.append(i == 0 ? "" : " " + SEPARATOR + " ").append(look.label.replace(' ', VeMessageArea.NO_BREAK))
                 .append(VeMessageArea.NO_BREAK).append(cells[look.ordinal()]);
         }
         return text.toString();
@@ -535,27 +545,31 @@ final class VeCockpit extends JPanel {
             return cylinders.isGeneral();
         }
 
-        /** The live numbers' column in the strip, wide enough for the counts below them in two lines. */
+        /**
+         * The live numbers' column in the strip, wide enough for the counts below them in three lines: in two they
+         * would take width that the cards' sentences need ([tag:ve_sentence_lines]).
+         */
         private int liveWidth() {
             if (flat()) {
                 return rpm.getPreferredSize().width + px(GAP) + load.getPreferredSize().width;
             }
             FontMetrics metrics = counts.getFontMetrics(counts.getFont());
-            return Math.max(metrics.stringWidth(lastCounts(MOST)),
+            return Math.max(metrics.stringWidth(firstCounts(MOST)),
                 Math.max(rpm.getPreferredSize().width, load.getPreferredSize().width));
         }
 
         /**
-         * The live numbers one above the other with two lines of counts below, as the strip shows them; without tables
-         * side by side, with no room kept for counts, so the checklist under the strip gets that height.
+         * The live numbers one above the other with three lines of counts below, as the strip shows them, as high as
+         * two cards at 100 % and a few pixels more at 150 %; without tables side by side, with no room kept for counts,
+         * so the checklist under the strip gets that height.
          */
         int liveColumnHeight() {
             if (flat()) {
                 return Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
             }
             FontMetrics metrics = counts.getFontMetrics(counts.getFont());
-            return rpm.getPreferredSize().height + px(SMALL) + load.getPreferredSize().height + px(SMALL)
-                + 2 * metrics.getHeight();
+            return rpm.getPreferredSize().height + load.getPreferredSize().height + 2 * px(LIVE_GAP)
+                + COUNTS_LINES * metrics.getHeight();
         }
 
         /** The target boxes' width in a strip of this width. */
@@ -571,7 +585,7 @@ final class VeCockpit extends JPanel {
         void measureCards() {
             int column = columnWidth() - columnInsets.left - columnInsets.right;
             int half = (column - px(GAP)) / 2;
-            boolean beside = !wide || rpm.holdsBoth(half) && load.holdsBoth(half);
+            boolean beside = !wide || rpm.holdsBoth(half) && load.holdsBoth(column - px(GAP) - half);
             rpm.inline = beside;
             load.inline = beside;
             int width = stripRoom > 0 ? stripRoom : getWidth();
@@ -662,8 +676,8 @@ final class VeCockpit extends JPanel {
                 counts.setBounds(left, top + tile, live, 0);
             } else {
                 rpm.setBounds(left, top, live, tile);
-                load.setBounds(left, top + tile + px(SMALL), live, load.getPreferredSize().height);
-                int countsTop = load.getY() + load.getHeight() + px(SMALL);
+                load.setBounds(left, top + tile + px(LIVE_GAP), live, load.getPreferredSize().height);
+                int countsTop = load.getY() + load.getHeight() + px(LIVE_GAP);
                 counts.setBounds(left, countsTop, live, Math.max(0, bottom - countsTop));
             }
             int cardsLeft = left + live + gap;

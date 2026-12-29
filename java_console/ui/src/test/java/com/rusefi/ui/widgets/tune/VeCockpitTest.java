@@ -803,6 +803,43 @@ public class VeCockpitTest {
         assertFalse(pane.statusStrip.isInline());
     }
 
+    /** The counts take three lines in the strip and two in the narrow column: neither decides which one shows next. */
+    @Test
+    void aLowPaneShowsTheSameWhateverItShowedBefore() throws Exception {
+        SwingUtilities.invokeAndWait(VeCockpitTest::aLowPaneShowsTheSame);
+        SwingUtilities.invokeAndWait(() -> withLargeFont(VeCockpitTest::aLowPaneShowsTheSame));
+        VeTestFonts.inTheConsole(VeCockpitTest::aLowPaneShowsTheSame);
+        VeTestFonts.inTheConsole(() -> withLargeFont(VeCockpitTest::aLowPaneShowsTheSame));
+    }
+
+    private static void aLowPaneShowsTheSame() {
+        VeAutotuneLivePaneTest.Rig rig = rig();
+        rig.frames(lean(), 1);
+        VeAutotunePane pane = rig.pane;
+        pane.start.doClick();
+        rig.frames(lean(), 2);
+        int width = scaled(1050);
+        int low = 0;
+        int strip = 0;
+        for (int height = scaled(240); height <= scaled(620); height += scaled(4)) {
+            sized(pane, width, scaled(1000));
+            assertFalse(pane.cockpitLow(), width + " wide and high");
+            sized(pane, width, height);
+            boolean fromTheStrip = pane.cockpitLow();
+            sized(pane, width, scaled(340));
+            assertTrue(pane.cockpitLow(), width + " wide and low");
+            sized(pane, width, height);
+            assertEquals(fromTheStrip, pane.cockpitLow(), width + " x " + height);
+            low += fromTheStrip ? 1 : 0;
+            strip += fromTheStrip ? 0 : 1;
+        }
+        assertTrue(low > 0 && strip > 0, "both were seen: " + low + ", " + strip);
+    }
+
+    private static int scaled(int pixels) {
+        return Math.round(pixels * VeCellTarget.unit());
+    }
+
     private static final int BIG_COLS = 24;
     private static final int BIG_ROWS = 16;
     private static final int BIG_CELLS = BIG_COLS * BIG_ROWS;
@@ -985,10 +1022,9 @@ public class VeCockpitTest {
                         for (String line : counts.wrapped(metrics, inside)) {
                             assertTrue(metrics.stringWidth(line) <= inside, where + ": '" + line + "'");
                         }
-                        // The number of lines is measured for the console's font on Windows, Segoe UI.
-                        if (i == 1 && !pane.cockpitWide() && !pane.cockpitLow()
-                            && "Segoe UI".equals(counts.getFont().getFamily())) {
-                            assertEquals(2, lines, where + ": two lines in the strip");
+                        // Three, so that the cards beside have the width a problem needs ([tag:ve_sentence_lines]).
+                        if (i == 1 && !pane.cockpitWide() && !pane.cockpitLow()) {
+                            assertEquals(3, lines, where + ": three lines in the strip");
                         }
                         bounds[i] = new java.awt.Rectangle[]{counts.getBounds(), pane.tableView.getBounds()};
                     }

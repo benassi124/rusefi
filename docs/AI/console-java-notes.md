@@ -1922,12 +1922,14 @@ its need; in a live session by the proposal that decides when it is due (`Source
 the clean proposal of a lean addition, in a written warning-row cell the larger of its two additions), so the mark is
 full and the line says "data 100 %" whenever the change is due by its weight. The operating point's ring, trail and
 fed-cell outline never cover a fed cell's mark: the grid paints the mark square again over them
-(`VeCellGrid.paintMarkOnTop`). `VeTableCells.fill` rounds the share down to quarters
-(`FILL_STEPS`, so the mark stays readable at the 6 to 9 px of a 24 x 16 table and repaints only when it moves) and is
-full only once the weight reaches the full weight, when the change is due; only the table's normal recompute (at most
-every `RECOMPUTE_MILLIS`) takes it, and a cell repaints when only its fill or its band changes. The detail line
-(`VeCockpit.detail`) says "Wants +2.0 % · data 40 %" for a building cell: the whole need after the step limits
-(`VeTableCells.wants`, what a write at full data makes; a limited cell whose limit binds keeps its offered step), never
+(`VeCellGrid.paintMarkOnTop`); a cell with no shape and no circle there, such as a done one, has no such square
+(`VeCellMarks.hasShape`), so its outline runs through that corner. `VeTableCells.fill` rounds the share down to
+quarters (`FILL_STEPS`, so the mark stays readable at the 6 to 9 px of a 24 x 16 table and repaints only when it
+moves) and is full only once the weight reaches the full weight, when the change is due; only the table's normal
+recompute (at most every `RECOMPUTE_MILLIS`) takes it, and a cell repaints when only its fill or its band changes. The
+detail line (`VeCockpit.detail`) says "Wants +2.0 % · data 40 %" for a building cell: the whole need after the step
+limits (`VeTableCells.wants`, what a write at full data makes; a limited cell whose limit binds keeps its offered step),
+never
 below the smallest written step, and the share of its data rounded down (`VeTableCells.dataPercent`, 100 only once the
 change is due). The other states say "Collecting · data 30 %" (no number for the change), "Inside the band · no
 change", "Changed · checking", "Measured -3.0 % · more data first" and "No more fuel taken out"; the status under it
@@ -2196,10 +2198,12 @@ widths). In the two fonts the tests meet on Windows, Segoe UI and Java's own Ari
 says by the product's measure of the font where it may ask for less, and runs a check in the console's own look. Whether
 a font is wide is a property of the font alone (`VeStatusStrip.widthInSizes`: one size, no hinting): hinted widths jump
 with the console's scale and the Graphics, so a decision by pixels changes sides.
-[tag:ve_sentence_lines] `VeStatusStrip.fitLines` keeps as many sentence lines as the longest problem needs in a font
-wider than the console's on Windows, and in the column as many as the longest sentence of a preview while it learns,
-from the arrangement's width, so nothing moves when a problem comes; a pane narrower than `VeCockpit.STRIP_WHOLE_FROM`
-keeps the usual lines, because the table needs the height.
+[tag:ve_sentence_lines] `VeStatusStrip.fitLines` keeps as many sentence lines as the longest problem and the longest
+sentence of a preview while it learns need in a font wider than the console's on Windows, from the arrangement's width,
+so nothing moves when a problem comes; a pane narrower than `VeCockpit.STRIP_WHOLE_FROM` keeps the usual lines, because
+the table needs the height. In the console's own font two lines hold them all on a 1280 px screen at 100, 125 and
+150 %, and that hangs on a few pixels of the strip: where Windows scales the display, fonts stay 12 px and the strip is
+only about 827 px wide, so any width another part of the strip takes there cuts a warning (`VeAutotuneScreenTest`).
 [tag:ve_wide_font] In such a font the cell box's detail line takes a second line in place of the offsets, and its band
 shrinks further before it is cut. `VeCellGrid.hanging` gives digits that hang below the baseline (Georgia) their room.
 [tag:ve_box_fonts] The cell box paints many times a second and takes its fonts from `VeCellTarget.derived`: a
@@ -2215,18 +2219,24 @@ compact strip leaves out the offsets), then the counts of the shown tables, "Don
 data yet 300", summed where both show, each cell once where one table stands for both ([tag:ve_joint_table]), and counted
 with the session line ([tag:ve_cell_need]). The
 line's height comes from a fixed text with the largest counts, never from the numbers shown
-([tag:ve_fixed_status_height]), and the strip's live column is wide enough for it in two lines;
-a line of counts never starts or ends with its separator. A danger card is filled with the level's strong colour
-(`Console.Status.disconnected.foreground`) and written in its light one; an action card keeps its tint with a frame
-and an edge bar. `VeAutotunePane.Body` picks the arrangement: wide (`VeCockpit.wideFor`, 1100 px at 100 %, and only
-when the table keeps every column beside the column, 340 px narrowing to 280 px at 100 %, wider on a larger pane), a column
-right of the table over the full body height, with the messages under the table only; narrow, a flat strip above
-the table with the cards between the live numbers and a compact target; narrow and low (the strip would leave fewer
-than `LOW_ROWS` table rows, as at 1280x720 with 150 %), the cards move to the full width over the table with the
-reading on one line and one kept sentence line (every problem fits it whole there, or on the lines a wide font needs),
-and the live numbers, target and
-counts form a narrow column beside the table. The wide column's live numbers, cards and counts are never cut
-(`[tag:ve_cockpit_column_floor]`): open Settings give way first (`VeSettingsSection.kept`). While live tuning or a
+([tag:ve_fixed_status_height]), and the strip's live column is wide enough for it in three lines,
+which leaves the cards the width their sentences need ([tag:ve_sentence_lines]); a line of counts never starts or ends
+with its separator. A danger card is filled with the level's strong colour (`Console.Status.disconnected.foreground`)
+and written in its light one; an action card keeps its tint with a frame and an edge bar. `VeAutotunePane.Body` picks
+the arrangement: wide (`VeCockpit.wideFor`, 1100 px at 100 %, and only when the table keeps every column beside the
+column, 340 px narrowing to 280 px at 100 %, wider on a larger pane), a column right of the table over the full body
+height, with the messages under the table only; narrow, a flat strip above the table with the cards between the live
+numbers and a compact target; narrow and low (the strip would leave fewer than `LOW_ROWS` table rows, and the choices
+with their caption fit beside the narrow column; in the console's font at 1280x720 with the console's own 150 % they do
+not: the strip stays, and while live tuning runs no row of the VE table is left), the cards move to the full width over
+the table with the reading on one line and one kept sentence line (every problem fits it whole there, or on the lines a
+wide font needs), and the live numbers, target and counts form a narrow column beside the table. That column's floor
+counts the lines the counts take at its own width (`VeCockpit.countsHeight`), so a low pane narrower than
+`VeCockpit.wideFor` shows the same whatever it showed before. In a pane wide enough for the wide column and only about
+280 to 430 px high at 100 % what shows does depend on what showed before: `VeCockpit.columnFloor` takes the cards'
+height from the arrangement that shows, so the arrangement can change from one layout to the next. The wide column's
+live numbers, cards and counts are never cut (`[tag:ve_cockpit_column_floor]`): open Settings give way first
+(`VeSettingsSection.kept`). While live tuning or a
 preview collects, the floor also keeps a target box (`MIN_TARGET_HEIGHT`, which leaves the cell itself about 60 px at
 100 %; short of its full height it leaves the offsets line out); otherwise only the target box is left out when the
 column is short. Without cylinders (not connected) the cockpit shows one general card and keeps no room for the

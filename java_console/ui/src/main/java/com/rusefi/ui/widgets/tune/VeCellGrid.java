@@ -1239,13 +1239,12 @@ final class VeCellGrid extends JPanel {
     /** The box of a shown cell's value without a margin, in table coordinates, for tests. */
     /**
      * [tag:ve_fill_mark] Where a shown cell's status shape or fill mark is drawn, in the top left corner; empty for a
-     * cell without one or with too little room to paint it.
+     * cell without one, such as a done one, or with too little room to paint it.
      */
     private Rectangle markBox(int shownRow, int column) {
         int row = data.rows - 1 - shownRow;
         int col = column - 1;
-        if (col < 0 || cylinders != null
-            || data.marks[row][col] == 0 && !data.builds[row][col] && !(data.fill[row][col] > 0)) {
+        if (col < 0 || cylinders != null || !VeCellMarks.hasShape(data, row, col)) {
             return new Rectangle();
         }
         Renderer renderer = (Renderer) table.prepareRenderer(table.getCellRenderer(shownRow, column), shownRow,

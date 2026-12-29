@@ -237,21 +237,25 @@ final class VeCellMarks {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, antialias);
     }
 
+    /** The cell shows a status shape or the fill circle in its top left corner; a done cell shows neither. */
+    static boolean hasShape(VeTableCells.Table table, int row, int col) {
+        int shapes = table.marks[row][col] & ~CORNER_MARKS & ~(1 << VeTableCells.Mark.WRITTEN.ordinal());
+        return shapes != 0 || table.builds[row][col] || table.fill[row][col] > 0;
+    }
+
     /**
      * [tag:ve_result_card] Takes the squares {@link #paint} gives this cell's badge and its shape or fill circle out of
      * an area in the cell's own pixels.
      */
     static void cutOut(Area area, VeTableCells.Table table, int row, int col, int width, int height, Ink ink,
                        float unit) {
-        int marks = table.marks[row][col];
         if (table.has(row, col, VeTableCells.Mark.DONE) || table.corner(row, col)) {
             int badge = badge(width, height, ink, unit);
             if (badge >= px(unit, LEAST_PAINTED)) {
                 area.subtract(new Area(new Rectangle(width - badge, 0, badge, badge)));
             }
         }
-        int shapes = marks & ~CORNER_MARKS & ~(1 << VeTableCells.Mark.WRITTEN.ordinal());
-        if (shapes != 0 || table.builds[row][col] || table.fill[row][col] > 0) {
+        if (hasShape(table, row, col)) {
             int side = shape(width, height, ink, unit);
             if (side >= px(unit, LEAST_PAINTED)) {
                 int patch = px(unit, INSET) + side + px(unit, GAP);

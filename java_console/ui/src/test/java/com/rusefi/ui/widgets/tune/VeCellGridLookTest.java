@@ -1178,6 +1178,8 @@ class VeCellGridLookTest {
                             cell.height - 2 * edge);
                         Rectangle box = grid.valueBoxForUnitTest(shownRow, col + 1);
                         assertTrue(inside.contains(box), text + ": " + box + " inside " + inside);
+                        assertTrue(grid.markBoxForUnitTest(shownRow, col + 1).isEmpty(), text
+                            + ": a done cell has no shape at its left corner that the outline would stop for");
                         assertEquals(inside.x, box.x, text + ": from the inside's left " + box);
                         assertEquals(inside.width, box.width, text + ": across the whole inside " + box);
                         assertEquals(baseline + grid.hangingForUnitTest(), box.y + box.height,
