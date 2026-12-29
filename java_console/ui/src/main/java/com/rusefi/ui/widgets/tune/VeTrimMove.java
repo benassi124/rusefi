@@ -234,6 +234,11 @@ final class VeTrimMove {
         return cells > 0 && exact >= Math.min(TELLING_CELLS, cells);
     }
 
+    /** The ECU holds the moved trims: still, or again since a restart loaded them or an older save of them. */
+    static boolean back(double[][][] moved, double[][][] read) {
+        return trims(moved, read, true) == Trims.MOVED || stored(moved, read);
+    }
+
     /** The cells of the moved trims that tell them from learned ones ({@link #stored}). */
     static int tellingCells(double[][][] moved) {
         int cells = 0;

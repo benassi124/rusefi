@@ -342,6 +342,8 @@ public final class VeAutotunePane extends JPanel {
      * is the reviewed tune Tuning adopted, also where the review's end came before that refresh.
      */
     private boolean reviewSeen;
+    /** The same whether live tuning runs or not. */
+    private boolean loadSeen;
     /** The VE from before Start moved the learned trims, and those trims; null when Start moved none. */
     @Nullable
     private byte[][] liveTrimFreeVe;
@@ -350,8 +352,12 @@ public final class VeAutotunePane extends JPanel {
     /** The ECU's learned trims when live writing began; null when none are counted. */
     @Nullable
     private double[][][] liveStartTrims;
+    /** The newest Start finished a move of the learned trims first: the ECU added none when its session began. */
+    private boolean startCleared;
     /** [tag:ve_trim_load] {@link #liveStartTrims} may be from before the stored trims landed. */
     private boolean startedBeforeRun;
+    /** Start's own read of the trims failed: the session's first good read on that connection stands for it. */
+    private boolean startTrimsDue;
     /** Frames waiting for the timer; the oldest are dropped if the EDT stalls. */
     static final int QUEUE_CAPACITY = 4096;
     /** {@link #showFrame} test frames are this far apart, as one per timer tick. */
@@ -843,7 +849,7 @@ public final class VeAutotunePane extends JPanel {
         howItWorks.setMnemonic(KeyEvent.VK_W);
         preview.setToolTipText(VeLiveWindow.html("Collects data and shows the proposed VE without writing anything. "
             + "Apply to ECU writes it afterwards."));
-        restore.setToolTipText(VeLiveWindow.html("Writes the VE from the start of live tuning back to the ECU."));
+        restore.setToolTipText(VeLiveWindow.html(RESTORE_TIP));
         burn.setToolTipText(VeLiveWindow.html(BURN_TIP));
         reset.setToolTipText(VeLiveWindow.html("Discards all collected data; the VE stays as it is."));
         details.setToolTipText(VeLiveWindow.html("For experts: time not learned per reason, channels used, data per "
@@ -1767,6 +1773,8 @@ public final class VeAutotunePane extends JPanel {
             // last read: a starting VE that holds moved trims must not meet them again, and trims that came back
             // otherwise stop the session's removals ([tag:ve_trim_floor]).
             liveTrimCheck = trimsCounted() && VeLtftTrims.of(ini) != null;
+            // The ECU may have loaded other trims since: a read from here on tells nothing about Start.
+            startTrimsDue = false;
             if (trimsCounted()) {
                 // A read of the connection before counts no more: leaner writes wait for one on this connection.
                 feedTrims(null, now());
@@ -1794,9 +1802,11 @@ public final class VeAutotunePane extends JPanel {
         if (review && liveActive()) {
             reviewSeen = true;
         }
+        loadSeen |= review;
         refreshState();
         if (!review) {
             reviewSeen = false;
+            loadSeen = false;
         }
         marksTick();
         if (marksFlushPending) {
@@ -2378,7 +2388,7 @@ public final class VeAutotunePane extends JPanel {
     private void chooseMove(ConfigurationImage reviewed, double[][][] bankTrims) {
         VeTrimDebt resumed = resumable(bankTrims);
         if (resumed != null) {
-            resume(resumed, false, null);
+            resume(resumed, false, null, bankTrims);
             return;
         }
         boolean[] initial = new boolean[previews.size() + 1];
@@ -2414,6 +2424,7 @@ public final class VeAutotunePane extends JPanel {
             refuse(forMoveButton(problem));
             return;
         }
+        noteStartFuel(bankTrims, plan);
         startMove(plan.movePlan(bankTrims), newRecord(plan, bankTrims), 0, false, false, leftOutNote(plan), true);
         if (sequence.phase() != VeApplySequence.Phase.FAILED) {
             baseline = null;
@@ -2490,6 +2501,7 @@ public final class VeAutotunePane extends JPanel {
     void trimFreeStartForUnitTest(byte[][] trimFree, double[][][] moved) {
         liveTrimFreeVe = trimFree;
         liveMovedTrims = moved;
+        startCleared = true;
     }
 
     /** The ECU adds learned trims to the fuel, so Apply must move them. */
@@ -2850,7 +2862,7 @@ public final class VeAutotunePane extends JPanel {
             }
             VeTrimDebt resumed = resumable(read);
             if (resumed != null) {
-                resume(resumed, false, null);
+                resume(resumed, false, null, read);
             } else if (previews.stream().noneMatch(p -> p.tune.ready())) {
                 refuse(NO_DATA);
             } else {
@@ -2912,6 +2924,7 @@ public final class VeAutotunePane extends JPanel {
         }
         expectMarks(plan, reviewed);
         if (plan.movesTrims) {
+            noteStartFuel(bankTrims, plan);
             startMove(plan.movePlan(bankTrims), newRecord(plan, bankTrims), plan.learnedCells(), false, false);
         } else {
             sequence = new VeApplySequence(plan, ecu);
@@ -2987,6 +3000,7 @@ public final class VeAutotunePane extends JPanel {
     private void startMove(VeTrimMove.Plan move, VeTrimDebt record, int cells, boolean live, boolean overwrite,
                            @Nullable String note, boolean fromButton) {
         beforeMove = record != storedDebt ? fittingDebt() : null;
+        moveRecord = record;
         record.moving = true;
         storeDebt(record);
         debtCheck = null;
@@ -3004,8 +3018,46 @@ public final class VeAutotunePane extends JPanel {
         }
     }
 
+    /** The session whose fuel of Start the move that runs now noted; null when none runs or it was noted before. */
+    @Nullable
+    private VeLiveSession startFuelNoted;
+    /** What the move that runs now began with; null once it ended. */
+    @Nullable
+    private VeTrimDebt moveRecord;
+
+    /**
+     * [tag:ve_restore_after_move] A move of the learned trims begins while Restore starting VE is still offered for the
+     * session before: the trims that were part of the fuel of Start are cleared from here on, so Restore counts them in.
+     * Noted once: a later move clears trims the ECU learned since, which are no part of that fuel.
+     * @param read the ECU's trims right before the move
+     * @param plan what the move does, for the trims it leaves out; null when it finishes a recorded one
+     */
+    private void noteStartFuel(double[][][] read, @Nullable VeApplyPlan plan) {
+        if (writer == null || writer.session.fuelAtStart != null) {
+            return;
+        }
+        VeLiveSession session = writer.session;
+        double[][][] atStart = !session.trimsCounted() || startCleared ? new double[0][][]
+            // [tag:ve_trim_load] Zeros read before the engine had run may miss the stored trims: they count as not read.
+            : startedBeforeRun && !anyTrim(liveStartTrims) ? null : liveStartTrims;
+        session.fuelAtStart = new VeStartFuel(session.tunes, session.startVe(), atStart, read,
+            (table, row, col) -> plan != null && plan.leavesOut(table, row, col),
+            (table, row, col) -> trimClear != null && trimClear.sent(table, row, col));
+        startFuelNoted = session;
+    }
+
     /** A move that reached DONE: the trims in the ECU's RAM are cleared on this connection, the record says so. */
     private void moveEnded() {
+        if (!sequence.busy() && sequence.movesTrims() && moveRecord != null) {
+            boolean nothing = sequence.phase() == VeApplySequence.Phase.FAILED && sequence.changedNothing();
+            if (nothing && startFuelNoted != null) {
+                startFuelNoted.fuelAtStart = null;
+            } else if (!nothing && writer != null && writer.session.fuelAtStart != null) {
+                writer.session.fuelAtStart.moved(moveRecord.flashTrims);
+            }
+            startFuelNoted = null;
+            moveRecord = null;
+        }
         if (beforeMove != null && !sequence.busy()) {
             if (sequence.phase() == VeApplySequence.Phase.FAILED && sequence.changedNothing()) {
                 // Its facts (which VE is burned, which trims flash may hold) are still the ones that count.
@@ -3038,6 +3090,13 @@ public final class VeAutotunePane extends JPanel {
      * memory only; Stop, a Burn and the end of an Apply save the record.
      */
     private void liveWrote(@Nullable byte[][] after) {
+        if (after != null && restoreRecord != null) {
+            Consumer<byte[][]> record = restoreRecord;
+            restoreRecord = null;
+            record.accept(after);
+            liveVe = after;
+            return;
+        }
         if (after == null || liveVe == null || Arrays.deepEquals(after, liveVe)) {
             return;
         }
@@ -3069,8 +3128,11 @@ public final class VeAutotunePane extends JPanel {
         return VeTrimDebt.resumes(storedDebt.check(ve, read)) ? storedDebt : null;
     }
 
-    /** Finishes the recorded move; asks first when the VE tables were changed outside it. */
-    private void resume(VeTrimDebt record, boolean live, @Nullable boolean[] chosen) {
+    /**
+     * Finishes the recorded move; asks first when the VE tables were changed outside it.
+     * @param read the ECU's trims now
+     */
+    private void resume(VeTrimDebt record, boolean live, @Nullable boolean[] chosen, double[][][] read) {
         Consumer<String> refusal = live ? this::refuseLive : this::refuse;
         String problem = context.getLinkManager().isRemoteSupportOperator() ? "Moving the learned trims is not offered "
             + "in a remote session. Ask the ECU owner to finish it." : context.tuneWriteSettings.isManual()
@@ -3085,6 +3147,7 @@ public final class VeAutotunePane extends JPanel {
             refusal.accept("Nothing changed.");
             return;
         }
+        noteStartFuel(read, null);
         startMove(move, record, 0, live, overwrite);
         if (sequence.phase() == VeApplySequence.Phase.FAILED) {
             refusal.accept(sequence.message());
@@ -3158,11 +3221,23 @@ public final class VeAutotunePane extends JPanel {
         storedDebt = debt;
     }
 
+    /** Looks at the tune closer together than this miss no step a person makes. */
+    private static final double WATCHED_SECONDS = 1;
+    /** When {@link #tickDebt} last looked at the working tune. */
+    private double debtLookedAt = Double.NEGATIVE_INFINITY;
+
     /**
      * While no move runs, checks on every new connection what the record says ([tag:ve_trim_move]). Needs live data,
      * to know that the ECU has loaded its stored trims.
      */
     void tickDebt(double now) {
+        // A hidden tab does not look at the tune, and a tune that was loaded may come from anywhere.
+        VeTrimDebt record = ini == null ? null : fittingDebt();
+        byte[][] working = record == null ? null : veBytes(ecu.working());
+        if (working != null) {
+            record.sees(working, !loadSeen && now - debtLookedAt < WATCHED_SECONDS);
+        }
+        debtLookedAt = now;
         if (savingDebt != null && now > debtSaveDeadline) {
             // The command queue only logs a command that is never confirmed.
             debtSaved(debtSave, false);
@@ -3245,8 +3320,7 @@ public final class VeAutotunePane extends JPanel {
     private void debtChecked() {
         applyState.setText(debtCheck.message());
         if (storedDebt != null && storedDebt.settled(debtCheck.result())) {
-            saving(debtNode(), () -> VeTrimDebt.clear(debtNode()));
-            storedDebt = null;
+            forgetDebt();
         } else if (storedDebt != null) {
             storeDebt(storedDebt);
         }
@@ -3419,6 +3493,26 @@ public final class VeAutotunePane extends JPanel {
 
     private boolean keptTarget;
 
+    /**
+     * Restore starting VE has nothing to write: the working tune holds the starting VE; [tag:ve_restore_after_move] after
+     * a move that came after Start, the VE that gives the fuel of Start with the trims last read, if they are known.
+     */
+    private boolean holdsFuelOfStart() {
+        VeStartFuel fuel = writer.session.fuelAtStart;
+        ConfigurationImage working = ecu.working();
+        if (fuel == null || working == null) {
+            return writer.session.holdsStart(working);
+        }
+        double[][][] now = trimsCounted() ? trimsHere() : null;
+        return (now != null || !trimsCounted())
+            && Arrays.deepEquals(writer.session.veBytes(working), fuel.ve(working, now, null).bytes);
+    }
+
+    static final String RESTORE_TIP = "Writes the VE from the start of live tuning back to the ECU.";
+    /** [tag:ve_restore_after_move] The same once a move of the learned trims came after Start. */
+    static final String RESTORE_MOVED_TIP = "Brings back the fuel from the start of live tuning. The learned trims moved "
+        + "into the VE since are counted in.";
+
     private void updateButtons() {
         if (keptTarget != keepsTarget()) {
             keptTarget = keepsTarget();
@@ -3428,8 +3522,12 @@ public final class VeAutotunePane extends JPanel {
         start.getAccessibleContext().setAccessibleName(liveActive() ? "Stop live tuning" : "Start live tuning");
         preview.setText(collect.isSelected() && !liveActive() ? PAUSE_PREVIEW : PREVIEW);
         restore.setEnabled(writer != null && writer.state() != VeLiveWriter.State.RESTORING
-            && writer.state() != VeLiveWriter.State.RESTORED && !writer.session.holdsStart(ecu.working())
-            && !tuneUnread());
+            && writer.state() != VeLiveWriter.State.RESTORED && !holdsFuelOfStart() && !tuneUnread());
+        String tip = VeLiveWindow.html(writer != null && writer.session.fuelAtStart != null ? RESTORE_MOVED_TIP
+            : RESTORE_TIP);
+        if (!tip.equals(restore.getToolTipText())) {
+            restore.setToolTipText(tip);
+        }
         showTabMarker();
     }
 
@@ -3454,6 +3552,9 @@ public final class VeAutotunePane extends JPanel {
             ? VeLtftTrims.Load.UNPROVEN : load;
     }
 
+    /** [tag:ve_trim_load] The ECU may not have loaded its stored trims yet, and nothing shows it before the engine runs. */
+    static final String RUN_FIRST = "Nothing changed. Let the engine run for a few seconds with this tab open, stop it, "
+        + "leave the ignition on, then try again.";
     /** Said while the ECU still loads its stored trims. */
     static final String STILL_LOADING = "The ECU is still loading its learned trims. Wait a few seconds, then try "
         + "again.";
@@ -3474,8 +3575,7 @@ public final class VeAutotunePane extends JPanel {
         }
         if (load == VeLtftTrims.Load.UNPROVEN) {
             if (!confirm.confirm(this, VeLiveWindow.UNPROVEN)) {
-                refuse("Nothing changed. Let the engine run for a few seconds with this tab open, stop it, leave the "
-                    + "ignition on, then try again.");
+                refuse(RUN_FIRST);
                 return false;
             }
             loadProof.accept(ecu.connection());
@@ -3657,12 +3757,35 @@ public final class VeAutotunePane extends JPanel {
         if (resumed != null) {
             liveTrimFreeVe = resumed.trimFreeVe;
             liveMovedTrims = resumed.flashTrims;
-            resume(resumed, true, chosen);
+            resume(resumed, true, chosen, bankTrims);
             return;
         }
         liveTrimFreeVe = null;
         liveMovedTrims = null;
+        settleAtStart(bankTrims);
         beginLive(chosen, now(), bankTrims, askedAt);
+    }
+
+    /**
+     * [tag:ve_restore_after_move] Start finds the moved trims on a VE they belong to: that settles the move. The
+     * session may bring the VE near the moved one, and the record would take it for one that holds those trims and have
+     * them cleared. The record stays at least until the check of a new connection ({@link #debtChecked}): the ECU's
+     * flash may hold a VE with the trims in, and so does the one that Undo brings back.
+     */
+    private void settleAtStart(@Nullable double[][][] read) {
+        VeTrimDebt record = fittingDebt();
+        byte[][] ve = veBytes(ecu.ram());
+        if (record == null || ve == null || read == null || !VeTrimDebt.belong(record.check(ve, read))) {
+            return;
+        }
+        record.startsOn(ve, read);
+        storeDebt(record);
+    }
+
+    /** Nothing is owed any more. */
+    private void forgetDebt() {
+        saving(debtNode(), () -> VeTrimDebt.clear(debtNode()));
+        storedDebt = null;
     }
 
     /**
@@ -3731,6 +3854,7 @@ public final class VeAutotunePane extends JPanel {
             }
         }
         liveVe = veBytes(baseline);
+        restoreRecord = null;
         liveDetectorOn = detectorOn();
         reviewSeen = false;
         editSentAt = Double.NaN;
@@ -3746,7 +3870,9 @@ public final class VeAutotunePane extends JPanel {
         liveTrimCheck = false;
         trimsReturned = false;
         liveStartTrims = trimsCounted() ? trims : null;
+        startCleared = liveTrimFreeVe != null;
         startedBeforeRun = beforeRun();
+        startTrimsDue = trimsCounted() && trims == null && !startCleared;
         startLoadError = latest.getOrDefault(VeLtftTrims.LOAD_ERROR, Double.NaN);
         nextTrimRead = now + LIVE_TRIM_SECONDS;
         writer.start(now);
@@ -3991,7 +4117,8 @@ public final class VeAutotunePane extends JPanel {
     /** What to do about the VE not burned, what switching the ignition off does, and older changes, in full. */
     private String unburnedAdvice() {
         String advice = burnAdvice();
-        // The starting VE holds moved trims as well after a move: Restore is no way around the Burn then either.
+        // What Restore writes holds the moved trims as well, moved by Start or since ([tag:ve_restore_after_move]):
+        // it is no way around the Burn then either.
         boolean restorable = writer != null && !writer.active() && writer.state() == VeLiveWriter.State.STOPPED
             && liveTrimFreeVe == null && !advice.endsWith(BURN_BEFORE_OFF);
         String keyCycle = keyCycle();
@@ -4121,6 +4248,9 @@ public final class VeAutotunePane extends JPanel {
      * Restore starting VE brings back the fuel of Start. When Start moved learned trims into the VE and the ECU holds
      * those trims again (it restarted and loaded them), that is the VE from before they were moved; otherwise the
      * starting VE, which holds them. Never both: when the trims cannot tell which, nothing is written.
+     * <p>
+     * [tag:ve_restore_after_move] After a move that came after Start, it is the VE that gives that fuel with the trims
+     * the ECU has now ({@link VeStartFuel}).
      */
     private void restoreStart() {
         if (writer == null || tuneUnread()) {
@@ -4132,19 +4262,35 @@ public final class VeAutotunePane extends JPanel {
             return;
         }
         boolean moved = liveTrimFreeVe != null && liveMovedTrims != null;
-        if (!trimsCounted() || VeLtftTrims.of(ini) == null || !moved && !trimsReturned) {
-            restoreWith(null, null);
+        VeStartFuel fuel = writer.session.fuelAtStart;
+        if (!trimsCounted() || VeLtftTrims.of(ini) == null || fuel == null && !moved && !trimsReturned) {
+            if (fuel != null) {
+                // The ECU adds no trims now: the VE alone gives the fuel.
+                restoreFuel(fuel, null, null);
+            } else {
+                restoreWith(null, null, null);
+            }
             return;
         }
         setLiveNote("Reading the ECU's learned trims to choose the starting VE...");
         int id = ++applyRead;
         applyReading = true;
         updateApply();
+        VeLiveWriter asked = writer;
+        EcuRun run = new EcuRun();
+        boolean loading = loadPending();
         ecu.readTrims(read -> {
             if (id != applyRead) {
                 return;
             }
             applyReading = false;
+            if (writer != asked || tuneUnread() || !run.lasts()) {
+                // What was read, or the session itself, is of before; an ECU that loads its stored trims voids every read.
+                setLiveNote(loading ? STILL_LOADING : OTHER_ECU);
+                updateButtons();
+                updateApply();
+                return;
+            }
             if (read == null) {
                 refuseLive("The ECU's learned trims could not be read, so it is unknown which starting VE gives the fuel of "
                     + "Start. Nothing was written. Check the connection, then press Restore starting VE again.");
@@ -4152,6 +4298,17 @@ public final class VeAutotunePane extends JPanel {
                 return;
             }
             showTrims(read);
+            if (fuel != null) {
+                // [tag:ve_trim_load] Stored trims that land after this read would count on top of the VE written for it.
+                VeLtftTrims.Load load = trimLoadToWrite(read);
+                if (load == VeLtftTrims.Load.LOADED) {
+                    restoreFuel(fuel, read, run);
+                } else {
+                    refuseLive(load == VeLtftTrims.Load.PENDING ? STILL_LOADING : RUN_FIRST);
+                }
+                updateApply();
+                return;
+            }
             String unknown = "Nothing was written: the ECU's learned trims are not the ones it had at Start, so neither "
                 + "the starting VE nor the VE from before the trims were moved is known to give the fuel of Start; one "
                 + "of them could count trims twice. The ECU may have restarted and loaded old trims. Check the trims "
@@ -4159,10 +4316,10 @@ public final class VeAutotunePane extends JPanel {
             // The same classification as the move ([tag:ve_trim_move]).
             VeTrimMove.Trims state = moved ? VeTrimMove.trims(liveMovedTrims, read, true) : null;
             if (state == VeTrimMove.Trims.MOVED) {
-                restoreWith(liveTrimFreeVe, read);
+                restoreWith(liveTrimFreeVe, read, run);
             } else if (state == VeTrimMove.Trims.CLEAR || moved && !trimsReturned && !otherOldTrims(read)
                     || !moved && (liveStartTrims == null || sameTrims(withClearedTrims(liveStartTrims, read), read))) {
-                restoreWith(null, read);
+                restoreWith(null, read, run);
             } else {
                 refuseLive(unknown);
             }
@@ -4208,62 +4365,116 @@ public final class VeAutotunePane extends JPanel {
             && !VeTrimMove.same(liveMovedTrims, read);
     }
 
+    private static final String TRIMS_IN = "The starting VE comes back with the learned trims already moved in, so fuel is "
+        + "as at Start";
+    private static final String NOT_RESTORED = "Tuning takes no edits now (a tune review or a firmware update), so the "
+        + "starting VE was not written back. Try again when that is done.";
+    private static final String UNDO_FURTHER = " Undo in Tuning further back would bring back a VE without the trims.";
+    /** Restore read the trims, or asked, before the ECU or the session changed. */
+    private static final String OTHER_ECU = "Nothing was restored: live tuning started again or the ECU changed. Press "
+        + "Restore starting VE again.";
+    /** The VE Restore writes is not the one of Start, though it holds none of its trims. */
+    static final String ADJUSTED = "The starting VE is written back, adjusted for the trims the ECU learned since: fuel "
+        + "is as at Start.";
+    /** The VE Restore writes gives the fuel of Start with trims that only the ECU's RAM may hold yet. */
+    static final String COUNTS_ON_TRIMS = "Some cells count on trims the ECU learned since: they run leaner if it is "
+        + "switched off before it has saved them.";
+
+    /** The connection and the restarts the ECU showed on it when this was made: what was read then holds as long. */
+    private final class EcuRun {
+        private final Object connection = ecu.connection();
+        private final int restarts = loadProof.restarts();
+
+        boolean lasts() {
+            return ecu.connection() == connection && loadProof.restarts() == restarts;
+        }
+    }
+
+    /** [tag:ve_restore_after_move] What the record of the move says once the ECU holds Restore's VE; null for nothing. */
+    @Nullable
+    private Consumer<byte[][]> restoreRecord;
+
+    /**
+     * [tag:ve_restore_after_move] Restores the fuel of Start after a move that came after Start.
+     * @param read the ECU's trims now; null when it adds none
+     * @param run since when {@code read} holds; null without trims
+     */
+    private void restoreFuel(VeStartFuel fuel, @Nullable double[][][] read, @Nullable EcuRun run) {
+        ConfigurationImage working = ecu.working();
+        if (working == null) {
+            refuseLive(NOT_RESTORED);
+            return;
+        }
+        VeTrimDebt record = fittingDebt();
+        double[][][] recorded = read == null || record == null ? null : record.back(read);
+        // A check that found the trims on the VE they belong to ends the record.
+        double[][][] back = recorded != null || read == null ? recorded : fuel.back(read);
+        VeStartFuel.Ve ve = fuel.ve(working, read, back);
+        byte[][] before = veBytes(working);
+        String richer = ve.richer ? ", or richer where an old negative trim was cleared." : ".";
+        String text = back != null ? "The ECU holds the learned trims again that were moved into the VE, so the starting VE "
+            + "is written back without them: fuel is as at Start" + richer
+            : ve.trimsIn ? TRIMS_IN + richer + UNDO_FURTHER
+            : ve.richer ? "The starting VE is written back: fuel is as at Start" + richer
+            : !ve.ofStart && !ve.needsTrims ? ADJUSTED
+            // Live tuning's own state says it.
+            : null;
+        if (ve.needsTrims) {
+            text = text == null ? COUNTS_ON_TRIMS : text + " " + COUNTS_ON_TRIMS;
+        }
+        // The record of the move stays until the ECU holds the VE: a write it never takes, or an Undo, leaves the VE with
+        // the trims in, and trims that come back on it once burned count twice.
+        restoreWith(ve.bytes, false, back != null ? VeLiveWindow.TRIMS_BACK : "", text, run,
+            landed -> {
+                storeRestored(fuel, landed, back, before, read != null);
+                if (run != null && !run.lasts()) {
+                    // The ECU restarted while the VE was on its way: old trims may be back on it.
+                    debtCheckConnection = null;
+                }
+            });
+    }
+
+    /**
+     * [tag:ve_restore_after_move] The ECU holds the VE Restore wrote after a move that came after Start: the record says
+     * of it what it says when Start made the move.
+     * @param back the moved trims the ECU holds, which belong to {@code ve}; null when {@code ve} has them in
+     * @param before the VE the ECU ran until then
+     * @param counted the ECU adds its trims, and {@code ve} fits the ones it has
+     */
+    private void storeRestored(VeStartFuel fuel, byte[][] ve, @Nullable double[][][] back, byte[][] before,
+                               boolean counted) {
+        ConfigurationImage working = ecu.working();
+        writer.session.restoredTo(ve, working);
+        VeTrimDebt record = fittingDebt();
+        if (record == null) {
+            return;
+        }
+        if (back != null) {
+            record.restoredFor(back, ve, before);
+            storeDebt(record);
+            return;
+        }
+        storeDebt(record.restored(ve, fuel.ve(working, record.flashTrims, null).bytes));
+        if (counted && (debtCheck == null || !debtCheck.busy())) {
+            // Whatever the flash holds, the trims in the ECU's RAM are the ones this VE is for: its Burn saves them.
+            debtCheck = VeTrimDebtCheck.moved(storedDebt, ecu, this::veBytes);
+            debtCheckRuns = false;
+            debtCheckConnection = ecu.connection();
+        }
+    }
+
     /**
      * @param trimFree the VE from before Start moved the trims, written because the ECU holds them again; null for the
      *                 starting VE
+     * @param run since when {@code read} holds; null without a read
      */
-    private void restoreWith(@Nullable byte[][] trimFree, @Nullable double[][][] read) {
-        String done = trimFree != null
-            ? "The VE from before the learned trims were moved is back in the ECU, and the ECU holds those trims "
-            + "again, so fuel is as at Start. Live tuning stopped."
-            : "The starting VE is back in the ECU. Live tuning stopped.";
-        // Decided from what the ECU runs and the live data now: unless the engine is shown stopped, a cut in fuel is
-        // said and asked.
-        double[] cut = restoreCut(trimFree);
-        if (cut[0] > 0 && !engineStopped()) {
-            VeLiveWriter asked = writer;
-            if (!restoreConfirm.confirm(this, VeLiveWindow.restoreQuestion((int) cut[0], cut[1], engineRunning(),
-                    trimFree != null))) {
-                setLiveNote("Nothing was restored.");
-                return;
-            }
-            // While the question was open, live data kept coming: what was asked must still hold.
-            double[] now = writer == asked && !tuneUnread() ? restoreCut(trimFree) : null;
-            if (now == null || now[0] > cut[0] || now[1] > cut[1] + 1e-9) {
-                setLiveNote("Nothing was restored: " + (now == null
-                    ? "live tuning started again or the ECU changed" : "live tuning added fuel while the question "
-                    + "was open, so Restore would take out more than it said") + ". Press Restore starting VE again.");
-                updateButtons();
-                return;
-            }
-        }
-        boolean live = liveActive();
-        if (!writer.restore(now(), trimFree, done)) {
-            refuseLive("Tuning takes no edits now (a tune review or a firmware update), so the starting VE was not "
-                + "written back. Try again when that is done.");
-            return;
-        }
-        // The stopped session's own write once more; tables read again since Start take it as an edit.
-        editedAfterStop &= !writer.session.tunes.equals(tunes());
-        // [tag:ve_result_card] Restore was sent: the result is taken back.
-        closeResult();
-        // [tag:ve_burn] With no session live the VE brought back is burned once the ECU took it.
-        burnDue = false;
-        if (!live) {
-            oweBurn();
-        }
+    private void restoreWith(@Nullable byte[][] trimFree, @Nullable double[][][] read, @Nullable EcuRun run) {
         String text;
         if (trimFree != null) {
             text = "The ECU holds the learned trims that Start moved into the VE again (it restarted and loaded them), "
                 + "so the VE from before they were moved is written back: fuel is as at Start.";
-            if (storedDebt != null && storedDebt.burned().isEmpty() && storedDebt.settled(VeTrimDebt.Check.BELONG)) {
-                // The ECU runs the VE the trims belong to, and no VE that contains them was burned: nothing is owed.
-                saving(debtNode(), () -> VeTrimDebt.clear(debtNode()));
-                storedDebt = null;
-            }
         } else if (liveTrimFreeVe != null) {
-            text = "The starting VE comes back with the learned trims already moved in, so fuel is as at Start. Undo in "
-                + "Tuning further back would bring back a VE without the trims.";
+            text = TRIMS_IN + "." + UNDO_FURTHER;
         } else if (read != null && liveStartTrims != null && !sameTrims(liveStartTrims, read)) {
             // [tag:ve_lean_rescue] Only negative trims that now read 0 differ, which only adds fuel.
             text = "The ECU's learned trims are as they were at Start, apart from old negative trims that are now "
@@ -4274,11 +4485,73 @@ public final class VeAutotunePane extends JPanel {
             // Live tuning's own state says it.
             text = null;
         }
+        restoreWith(trimFree, trimFree != null, trimFree != null ? VeLiveWindow.START_TRIMS_BACK : "", text, run, null);
+    }
+
+    /**
+     * @param bytes what is written, or null for the starting VE
+     * @param back it is the VE from before Start moved the trims, and the ECU holds those again
+     * @param trims what the question says of them
+     * @param text what the live line says once it is sent
+     * @param run since when the trims hold that the VE is for; null when no trims decide
+     * @param record told of the VE once the ECU holds it; null for nothing
+     */
+    private void restoreWith(@Nullable byte[][] bytes, boolean back, String trims, @Nullable String text,
+                             @Nullable EcuRun run, @Nullable Consumer<byte[][]> record) {
+        restoreRecord = null;
+        String done = back
+            ? "The VE from before the learned trims were moved is back in the ECU, and the ECU holds those trims "
+            + "again, so fuel is as at Start. Live tuning stopped."
+            : "The starting VE is back in the ECU. Live tuning stopped.";
+        // Decided from what the ECU runs and the live data now: unless the engine is shown stopped, a cut in fuel is
+        // said and asked.
+        double[] cut = restoreCut(bytes);
+        if (cut[0] > 0 && !engineStopped()) {
+            VeLiveWriter asked = writer;
+            if (!restoreConfirm.confirm(this, VeLiveWindow.restoreQuestion((int) cut[0], cut[1], engineRunning(),
+                    trims))) {
+                setLiveNote("Nothing was restored.");
+                return;
+            }
+            // While the question was open, live data kept coming: what was asked must still hold. An ECU that restarted
+            // may have loaded other trims than the ones the VE is for ([tag:ve_restore_after_move]).
+            double[] now = writer == asked && !tuneUnread() && (run == null || run.lasts()) ? restoreCut(bytes) : null;
+            if (now == null || now[0] > cut[0] || now[1] > cut[1] + 1e-9) {
+                setLiveNote(now == null ? OTHER_ECU : "Nothing was restored: live tuning added fuel while the question "
+                    + "was open, so Restore would take out more than it said. Press Restore starting VE again.");
+                updateButtons();
+                return;
+            }
+        }
+        boolean live = liveActive();
+        if (!writer.restore(now(), bytes, done)) {
+            refuseLive(NOT_RESTORED);
+            return;
+        }
+        restoreRecord = record;
+        // The stopped session's own write once more; tables read again since Start take it as an edit.
+        editedAfterStop &= !writer.session.tunes.equals(tunes());
+        // [tag:ve_result_card] Restore was sent: the result is taken back.
+        closeResult();
+        // [tag:ve_burn] With no session live the VE brought back is burned once the ECU took it.
+        burnDue = false;
+        if (!live) {
+            oweBurn();
+        }
+        if (back && storedDebt != null && storedDebt.burned().isEmpty() && storedDebt.settled(VeTrimDebt.Check.BELONG)) {
+            // The ECU runs the VE the trims belong to, and no VE that contains them was burned: nothing is owed.
+            forgetDebt();
+        }
+        restoreNote = text;
         setLiveNote(text);
         updateButtons();
         updateApply();
         showSession(false);
     }
+
+    /** What the line says of the fuel once Restore was sent; it goes when the ECU never takes that VE. */
+    @Nullable
+    private String restoreNote;
 
     static final String NO_TUNE = "Not connected: connect the ECU. VE Autotune starts once Tuning has read its tune.";
     static final String NO_MAPS = "This tune has no VE table to learn: the INI names no active VE analysis map.";
@@ -5285,6 +5558,10 @@ public final class VeAutotunePane extends JPanel {
         if (restoring && !writer.inFlight() && writer.state() != VeLiveWriter.State.RESTORED) {
             // [tag:ve_burn] The ECU never took Restore's write: there is nothing of it to burn.
             burnDue = false;
+            restoreRecord = null;
+            if (Objects.equals(liveNote, restoreNote)) {
+                liveNote = null;
+            }
         }
         burnWhenTaken();
         showLive();
@@ -5484,7 +5761,8 @@ public final class VeAutotunePane extends JPanel {
         // [tag:ve_burn] A half-done move is finished first; otherwise the not-burned line above says it.
         boolean unburned = burnRefused() && state != VeLiveWriter.State.RESTORING && unburned();
         if (!writer.active() && unburned) {
-            // The starting VE holds moved trims as well after a move: Restore is no way around the Burn then either.
+            // Where Start made the half-done move, the starting VE holds its trims as well: Restore is no way around it.
+            // One made since ends with Restore ([tag:ve_restore_after_move]).
             String advice = burnAdvice();
             text.append(' ').append(advice).append(state == VeLiveWriter.State.RESTORED || liveTrimFreeVe != null
                 ? "." : ", or Restore starting VE.");
@@ -5787,8 +6065,7 @@ public final class VeAutotunePane extends JPanel {
         }
         if (liveMovedTrims == null) {
             VeTrimDebt record = fittingDebt();
-            return record != null && !record.burned().isEmpty() ? RESTARTED : record != null ? RESTARTED_MOVE
-                : RESTARTED;
+            return record != null && record.unburned() ? RESTARTED_MOVE : RESTARTED;
         }
         return "Live tuning stopped: the ECU restarted and loads its stored learned trims again, which may come "
             + "back on top of the VE they were moved into. Check the trims in Tuning. To be safe: unplug USB, switch "
@@ -5826,7 +6103,7 @@ public final class VeAutotunePane extends JPanel {
         }
         VeTrimDebt record = fittingDebt();
         if (sessionVeOn == null || connection == sessionVeOn || burnedVe == null || liveMovedTrims != null
-                || record != null && record.burned().isEmpty() || !Arrays.deepEquals(veBytes(ram), burnedVe)
+                || record != null && record.unburned() || !Arrays.deepEquals(veBytes(ram), burnedVe)
                 || burnedVe.length != previews.size()) {
             return null;
         }
@@ -6318,6 +6595,10 @@ public final class VeAutotunePane extends JPanel {
                 return;
             }
             trimsReadHere();
+            if (startTrimsDue && !loading) {
+                startTrimsDue = false;
+                liveStartTrims = read;
+            }
             if (ran) {
                 runReadDue = false;
                 if (startedBeforeRun) {

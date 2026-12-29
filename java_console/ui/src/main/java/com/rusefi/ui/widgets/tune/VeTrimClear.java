@@ -208,6 +208,19 @@ final class VeTrimClear {
         return Collections.unmodifiableList(records);
     }
 
+    /** A clear of this session sent a 0 for the table's cell; whether the ECU took it is not said. */
+    boolean sent(int table, int row, int col) {
+        for (Record clear : records) {
+            for (int i = 0; clear.table == table && i < clear.sent; i++) {
+                VeLeanRescue.Cell cell = clear.planned.get(i);
+                if (cell.row == row && cell.col == col) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** When the table's last clear began, on the samples' clock; negative infinity before any. */
     double lastBegun(int table) {
         return lastBegun[table];

@@ -494,17 +494,22 @@ final class VeLiveWindow {
             JOptionPane.WARNING_MESSAGE, null, options, CANCEL) == 0;
     };
 
+    /** Restore writes the VE from before Start moved the learned trims, because the ECU holds them again. */
+    static final String START_TRIMS_BACK = " The ECU holds the learned trims that Start moved into the VE again, and they "
+        + "make up for it.";
+    /** [tag:ve_restore_after_move] The same where the move came after Start; the VE it writes can hold other trims as well. */
+    static final String TRIMS_BACK = " The ECU holds the learned trims from before they were moved into the VE, and they "
+        + "count on top.";
+
     /**
      * What Restore asks first, unless the engine is shown stopped, where it gives some cells less VE than the ECU runs.
      * @param running fresh live data shows the engine running; otherwise it is not shown stopped
-     * @param trimsBack Restore writes the VE from before Start moved the learned trims, because the ECU holds them
-     *                  again: they make up for the lower VE
+     * @param trims that the ECU's learned trims come on top: {@link #START_TRIMS_BACK}, {@link #TRIMS_BACK} or empty
      */
-    static String restoreQuestion(int cells, double largestCut, boolean running, boolean trimsBack) {
+    static String restoreQuestion(int cells, double largestCut, boolean running, String trims) {
         return String.format(Locale.ROOT, "%s Restoring gives %d %s less VE than the ECU runs now, up to %s %% less.%s "
                 + "Restore?", running ? "The engine is running." : "Live data does not show the engine stopped.", cells,
-            cells == 1 ? "cell" : "cells", VeLimits.number(Math.round(largestCut * 1000) / 10.0), trimsBack
-                ? " The ECU holds the learned trims that Start moved into the VE again, and they make up for it." : "");
+            cells == 1 ? "cell" : "cells", VeLimits.number(Math.round(largestCut * 1000) / 10.0), trims);
     }
 
     static final Confirm CONFIRM_DIALOG = (parent, text) -> {

@@ -55,7 +55,8 @@ final class VeStartFuelRide {
     /** What every frame says about the ECU's load of its stored trims; empty for a firmware that does not say. */
     final Map<String, Double> load = new java.util.HashMap<>();
     private int steps;
-    private double up;
+    /** What the ECU says of the time since its power-up, in seconds; goes back to 0 with a restart. */
+    double up;
 
     interface Body {
         void run(VeStartFuelRide ride) throws Exception, IniParsingException;
@@ -234,6 +235,13 @@ final class VeStartFuelRide {
 
     /** Start live tuning, with every cell's fuel of that moment noted. */
     void start() {
+        noteFuel();
+        rig.pane.start.doClick();
+        assertTrue(rig.pane.liveActive(), rig.notes + " " + rig.pane.liveState.getText());
+    }
+
+    /** Every cell's fuel now is the one of Start. */
+    void noteFuel() {
         startFuel = new double[2][ROWS][COLS];
         for (int table = 0; table < 2; table++) {
             for (int row = 0; row < ROWS; row++) {
@@ -242,8 +250,6 @@ final class VeStartFuelRide {
                 }
             }
         }
-        rig.pane.start.doClick();
-        assertTrue(rig.pane.liveActive(), rig.notes + " " + rig.pane.liveState.getText());
     }
 
     void stop() {
@@ -269,12 +275,17 @@ final class VeStartFuelRide {
         rig.ecu.trims[FRONT][cell[0]][cell[1]] = trim;
     }
 
-    /** Preview only, a ride at one cell, and Apply to ECU with the engine stopped. */
-    void apply() {
+    /** Preview only, and a ride at one cell. */
+    void collect() {
         rig.pane.preview.doClick();
         hold(PREVIEW, 25);
         rig.pane.preview.doClick();
         hold(NEVER, 2);
+    }
+
+    /** Preview only, a ride at one cell, and Apply to ECU with the engine stopped. */
+    void apply() {
+        collect();
         engineStops();
         assertTrue(rig.pane.apply.isEnabled(), rig.pane.applyBlocked());
         rig.pane.apply.doClick();
@@ -291,8 +302,8 @@ final class VeStartFuelRide {
         assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase(), rig.notes.toString());
     }
 
-    /** Restore starting VE, and what the ECU does with it. */
-    void restore() {
+    /** Presses Restore starting VE, and what comes of it. */
+    void pressRestore() {
         assertTrue(rig.pane.restore.isEnabled());
         rig.pane.restore.doClick();
         if (rig.ecu.running) {
@@ -300,6 +311,11 @@ final class VeStartFuelRide {
         } else {
             engineStops();
         }
+    }
+
+    /** Restore starting VE, which the ECU takes and Tuning burns. */
+    void restore() {
+        pressRestore();
         assertEquals(VeLiveWriter.State.RESTORED, rig.pane.writer.state(), rig.pane.liveState.getText());
         assertArrayEquals(rig.ecu.ram.getContent(), flash.getContent(), "burned");
     }

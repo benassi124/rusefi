@@ -63,6 +63,10 @@ final class VeTrimDebtCheck {
         + "are cleared: cells that had a trim get less or more fuel than before. Redo in Tuning, or press Start live "
         + "tuning again with the engine stopped.";
 
+    /** Said when the VE the ECU runs does not hold the old trims it has again. */
+    static final String BELONG = "The ECU runs the VE its learned trims belong to, so they do not add fuel twice. "
+        + "Nothing was changed.";
+
     /** The reset clears every cell of both banks. */
     static final String CLEARED_ALL = "All learned trims were cleared, also those learned since in other cells; the "
         + "ECU learns those again.";
@@ -188,12 +192,8 @@ final class VeTrimDebtCheck {
                 done(result == VeTrimDebt.Check.LOST ? LOST : UNFINISHED);
                 return;
             case BELONG:
-                done("The ECU runs the VE its learned trims belong to, from before an earlier Apply moved them: fuel is "
-                    + "as before that Apply. Nothing was changed.");
-                return;
             case NEVER_BURNED:
-                done("The ECU has the learned trims an earlier Apply moved into the VE again, but no VE with those trims "
-                    + "in it was burned, so they do not add fuel twice. Nothing was changed.");
+                done(BELONG);
                 return;
             case UNKNOWN:
                 done("The ECU has the learned trims an earlier Apply moved into the VE, but runs a VE that the record "

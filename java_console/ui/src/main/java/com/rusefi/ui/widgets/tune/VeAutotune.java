@@ -1948,6 +1948,16 @@ final class VeAutotune {
         return onGrid(value / (1 + trim));
     }
 
+    /**
+     * [tag:ve_restore_after_move] The VE that gives with the trim {@code now} the fuel {@code value} gave with the trim
+     * {@code was}, on the field's grid and inside the table's bounds; the value itself where the two trims are the same.
+     */
+    double withOtherTrim(double value, double was, double now) {
+        double factor = (1 + was) / (1 + now);
+        return Math.abs(factor - 1) <= VeApplyPlan.NO_TRIM ? value
+            : Math.max(Math.min(min, value), Math.min(Math.max(max, value), onGrid(value * factor)));
+    }
+
     /** The stored bytes of this VE table in the image. */
     byte[] veBytes(ConfigurationImage image) {
         return image.getRange(ve.field.getOffset(), ve.field.getSize());

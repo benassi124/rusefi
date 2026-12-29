@@ -1109,7 +1109,8 @@ gives less fuel than before and without them never less than the target, also be
 landed only some cells, since VE and trims interpolate with the same non-negative weights. With the trims cleared, any
 VE but the in-between one and the target goes to the in-between one first for the same reason. A STOP is final and its
 text says which VE runs, whether the trims count, what that does to fuel (for a mix, by the cells it can hold), and
-one thing to do; pressing Move trims, Start or Apply again with the engine stopped is the only way on. No status line
+one thing to do; pressing Move trims, Start or Apply again with the engine stopped is the only way on, but Restore
+starting VE also ends a move that began after the session ([tag:ve_restore_after_move]). No status line
 or checklist item asks to stop the engine for the trims, and "Trims moved. Start the engine." shows only while live
 tuning waits for the engine after Start finished an owed move. A stop without fresh live data may be the ignition
 switched off, so trims the move had cleared count as unknown then; a stop after the clear says that a key cycle brings
@@ -1258,17 +1259,49 @@ VE writes VE only. When the restored VE gives at least one cell less VE than the
 Cancel unless fresh live data shows the engine stopped, saying how many cells and the largest cut, and whether the
 engine is running or live data does not show it stopped (`VeLiveWindow.restoreQuestion`,
 `VeAutotunePane.restoreConfirm`); it works the cut out again after the answer and writes nothing when the session went
-or the cut grew. It restores at once only with the engine shown stopped or when no cell gets less VE. Restore after
-an explicit Move trims writes the VE at Start, which already holds the moved trims, so it does not bring the trims
-back. The whole session is one undo step in Tuning. Live tuning never pauses or slows
-for a lean reading, least of all at high load: `VeLiveGuard` only warns (from the lower of the high-load setting and
-75 kPa) while fuel keeps being added. A wideband that does not read (not valid, no lambda, or in its 1 s readiness wait)
-only makes its cylinder wait: nothing is learned from it, no lean line counts it, and while the engine runs at or above
-the running RPM (600) its card says "waiting: wideband not ready" on every frame, over any other passing reason but a
-gap in the live data (below that RPM, cranking included, the RPM reason shows as with a stopped engine), while the other
-cylinder is tuned and keep-armed goes on; its table is learned and written again in the same session once the wideband
-reads. On an ECU that heats the widebands only while the engine runs ("Force O2 sensor heating" off) that
-wait follows every engine start. After a confirmed write
+or the cut grew. It restores at once only with the engine shown stopped or when no cell gets less VE.
+[tag:ve_restore_after_move] Restore brings back the fuel of Start, not only its VE: once Apply to ECU or Move trims has
+begun to move learned trims into the VE after the session, it writes per cell the VE at Start x (1 + trim at Start)
+/ (1 + trim the ECU has now), on the table's grid (`VeStartFuel`). So it holds the trims of Start while they are
+cleared, is the VE at Start to the byte when the ECU restarted and loaded them again, and also fits when the ECU learned
+before or since that move or trims were moved twice. Where Start's own read of the trims failed, the first good read
+while live tuning runs on that connection counts as the trims at Start: not one taken while the ECU may still load its
+stored ones, and none after a reconnect. Without any the ones moved count; a tune that did not apply its trims at Start
+had none. A negative trim of Start that was cleared without going into the VE is not counted in: the cell gets at least
+its VE at Start. That is one left out by the move, one cleared by the lean rescue, and one cleared by hand that still
+reads 0 right before the move; one cleared by hand that the ECU learned again by then counts as at Start. The trims are
+read at the press; when that fails, when the ECU may still load its stored ones ([tag:ve_trim_load]), or when the ECU
+restarted, the connection changed or another session began during the read or while the question was open, nothing is
+written. Where a cell gets less VE for more than 0.5 % of trim that the ECU learned since, also on top of a moved trim
+it holds again, Restore's line says that it runs leaner if the ECU is switched off before it saved that trim
+(`VeAutotunePane.COUNTS_ON_TRIMS`). Else, where no trim of Start is in the VE written and yet it is not the VE at Start,
+the line says that it is adjusted for the trims learned since (`VeAutotunePane.ADJUSTED`). The move's record stays in
+force until the ECU holds the VE, so trims that come back after a write it never took, or after an Undo, are still
+found; then `VeTrimDebt.restored` treats that VE as one that holds the trims, so its Burn also has the ECU save the
+cleared trims, and an unfinished move ends. With the moved trims back in the ECU the VE written is the one they belong
+to (`VeTrimDebt.ownVe`): one that live tuning or a hand edit makes from it holds none of them, however near it comes to
+the moved VE, so they are not cleared on it. The record keeps all it knows of the move, so the VE that an Undo of
+Restore brings back holds them, and so does every VE made from that one. The tab sees each step and knows from which of
+the two a VE was made (`VeTrimDebt.sees`). After steps it did not see (it was hidden, a tune was loaded or the console
+started again) the VE belongs to the one whose values it has in most of the cells where they differ; with neither, the
+rule for every other move decides. Trims that are gone from the VE they belong to were cleared by hand, so Start does
+not move them again. A Start that finds moved trims on a VE they belong to settles the move
+(`VeAutotunePane.settleAtStart`). The record itself stays at least until the check of a new connection, as the ECU's
+flash may hold a VE with the trims in and Undo may bring one back; that check keeps it only while it carries the trims
+of an earlier move or the VE burned last has the trims in. An ECU that restarted while the VE was on its way is checked
+for the moved trims again. Restore is off while the ECU already runs that VE by the trims last read, which outside live
+tuning are read again only once the engine stops or after a reconnect. With no move since the session it writes the VE
+at Start, also when the ECU learned on after Stop; the button's hover text says which of the two it brings back. The
+whole session is one undo step in Tuning.
+Live tuning never pauses
+or slows for a lean reading, least of all at high load: `VeLiveGuard` only warns (from the lower of the high-load
+setting and 75 kPa) while fuel keeps being added. A wideband that does not read (not valid, no lambda, or in its 1 s
+readiness wait) only makes its cylinder wait: nothing is learned from it, no lean line counts it, and while the engine
+runs at or above the running RPM (600) its card says "waiting: wideband not ready" on every frame, over any other
+passing reason but a gap in the live data (below that RPM, cranking included, the RPM reason shows as with a stopped
+engine), while the other cylinder is tuned and keep-armed goes on; its table is learned and written again in the same
+session once the wideband reads. On an ECU that heats the widebands only while the engine runs ("Force O2 sensor
+heating" off) that wait follows every engine start. After a confirmed write
 `VeCellStatistics.veChanged` rescales the data around a changed cell by the fuel change at the corners its points
 saw, so pull edges keep their evidence; a changed cell keeps `KEEP_SHARE` (half) of the weight of its rescaled points,
 so its next correction comes sooner. Two corrections of a cell are spaced by the decisions' pace (`VeLiveWriter.tick`:
@@ -1690,7 +1723,8 @@ the data line says "Collected data kept: the target table changed. Each reading 
 had at that moment."); display units and any other setting clear all
 data with a reason. Reset asks first above 30 s of steady data. Restore starting VE, when Start finished a move or
 trims came back, reads the trims first: the moved trims back mean the VE from before the move; cleared trims, or no
-restart seen, mean the starting VE; anything else writes nothing.
+restart seen, mean the starting VE; anything else writes nothing. After a move that began since the session
+[tag:ve_restore_after_move] applies instead.
 
 **Table.** RPM runs across and high load is on top whatever orientation Tuning uses, so marks, the trail and pulls
 read the same on every bike. A grid follows the cells being fed except for 5 s after a hand scroll or selection;

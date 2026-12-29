@@ -1043,7 +1043,8 @@ final class VeLiveSession {
     /**
      * The ECU's RAM holds the VE Restore wrote: the tables take it; it is not a live write. Their cells hold the fuel
      * added on flagged readings they held at Start ([tag:ve_flagged_fuel_excess]): Restore writes the VE of Start,
-     * or that VE from before Start moved the trims into it, which holds the same such fuel. The restored cells keep no
+     * that VE from before Start moved the trims into it, or after a move since the one that gives the fuel of Start
+     * ([tag:ve_restore_after_move]), which hold the same such fuel. The restored cells keep no
      * data ([tag:ve_restore_drops_data]): Restore undoes corrections the operator does not trust, and their data would
      * write them back at the next Start; the cells next to them keep theirs rescaled to the restored fuel.
      */
@@ -1150,6 +1151,43 @@ final class VeLiveSession {
             }
         }
         return false;
+    }
+
+    /**
+     * [tag:ve_restore_after_move] The fuel of Start, which Restore brings back once learned trims were moved into the VE
+     * after this session; null before, when the VE of Start gives it. What the session says it changed goes on counting
+     * from the VE at Start until then ({@link #restoredTo}).
+     */
+    @Nullable
+    VeStartFuel fuelAtStart;
+
+    /**
+     * [tag:ve_restore_after_move] Restore gave the ECU this VE for the fuel of Start: it is the starting VE from now on,
+     * and no cell counts as changed for the trims it holds.
+     * @param ve in {@link #veBytes} order
+     * @param image any image of this tune, for its layout
+     */
+    void restoredTo(byte[][] ve, ConfigurationImage image) {
+        ConfigurationImage holding = image.clone();
+        restore(holding, ve);
+        for (int t = 0; t < tunes.size(); t++) {
+            startBytes[t] = ve[t].clone();
+            Double[][] values = ConfigurationImageGetterSetter.getArrayValues(tunes.get(t).ve.field, holding);
+            for (int row = 0; row < values.length; row++) {
+                for (int col = 0; col < values[row].length; col++) {
+                    startFuel[t][row][col] = values[row][col];
+                }
+            }
+        }
+    }
+
+    /** The stored bytes of every table at Start, in {@link #veBytes} order. */
+    byte[][] startVe() {
+        byte[][] bytes = new byte[startBytes.length][];
+        for (int t = 0; t < bytes.length; t++) {
+            bytes[t] = startBytes[t].clone();
+        }
+        return bytes;
     }
 
     /** Writes the VE every table had at Start. */

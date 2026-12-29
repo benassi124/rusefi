@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -1077,5 +1079,267 @@ class VeTrimDebtTest {
         assertFalse(next.holdsTrims(u16(live)), "the VE the second trims belong to");
         assertFalse(next.holdsTrims(u16(moved)), "an older VE of the chain");
         assertFalse(next.holdsTrims(u16(start)));
+    }
+
+    private static byte[][] ve(int... cells) {
+        byte[][] ve = {new byte[3], new byte[3]};
+        for (int i = 0; i < cells.length; i++) {
+            ve[i / 3][i % 3] = (byte) cells[i];
+        }
+        return ve;
+    }
+
+    /**
+     * [tag:ve_restore_after_move] Restore wrote a VE for trims that came back. A VE holds them when it was made from
+     * the one before Restore, not when it was made from Restore's, however near to the moved VE it comes; seen step by
+     * step, or by what it has of the two. Over a console restart too.
+     */
+    @Test
+    void theVeRestoreWroteForReturnedTrimsHoldsNone() {
+        double[][][] cleared = {new double[8][8], new double[8][8]};
+        byte[][] free = ve(50, 50, 50, 50, 50, 50);
+        byte[][] moved = ve(54, 54, 54, 54, 54, 54);
+        byte[][] before = ve(54, 54, 54, 54, 54, 60);
+        VeTrimDebt debt = new VeTrimDebt(free, OLD, moved, null);
+        assertEquals(VeTrimDebt.Check.LOST, debt.check(free, cleared));
+        debt.restoredFor(OLD, free, before);
+        for (int i = 0; i < 2; i++) {
+            assertEquals(VeTrimDebt.Check.BELONG, debt.check(free, OLD));
+            assertEquals(VeTrimDebt.Check.NOT_BACK, debt.check(free, cleared), "cleared by hand");
+            assertFalse(debt.holdsTrims(ve(50, 50, 50, 50, 54, 54)), "some cells edited");
+            assertTrue(debt.holdsTrims(before), "an Undo");
+            assertTrue(debt.holdsTrims(ve(54, 54, 54, 54, 50, 50)), "an Undo and an edit");
+            assertTrue(debt.holdsTrims(ve(55, 55, 55, 55, 55, 61)), "nobody saw how it was made");
+            debt.sees(free, false);
+            byte[][] scaled = ve(55, 55, 55, 55, 55, 55);
+            debt.sees(scaled, true);
+            assertFalse(debt.holdsTrims(scaled), "seen as made from Restore's");
+            debt.burned(scaled);
+            assertEquals(Collections.emptyList(), debt.burned());
+            assertEquals(VeTrimDebt.Check.UNKNOWN, debt.check(scaled, OLD));
+            debt.sees(before, true);
+            debt.sees(scaled, true);
+            assertTrue(debt.holdsTrims(scaled), "seen as made from the one before Restore");
+            debt.burned(scaled);
+            assertEquals(VeTrimDebt.Check.CLEAR, debt.check(scaled, OLD));
+            debt.sees(free, true);
+            debt.sees(scaled, false);
+            assertTrue(debt.holdsTrims(scaled), "the tab was hidden");
+            debt.sees(free, true);
+            debt.burned(free);
+            Node node = new Node();
+            debt.save(node, SIGNATURE, LAYOUT);
+            debt = VeTrimDebt.load(node);
+            assertNotNull(debt);
+            node.setProperty("own_ve", "x");
+            assertTrue(VeTrimDebt.damaged(node));
+        }
+    }
+
+    /** Live tuning on the VE the trims belong to: they belong to each VE it writes, up to the moved one itself. */
+    @Test
+    void whatLiveTuningWritesOnTheVeOfTheTrimsHoldsNone() {
+        VeTrimDebt debt = new VeTrimDebt(ve(50, 50, 50, 50, 50, 50), OLD, ve(54, 54, 54, 54, 54, 54), null);
+        debt.moving = true;
+        debt.belongTo(ve(50, 50, 50, 50, 50, 50));
+        assertFalse(debt.moving, "the move is over");
+        int[] cells = {50, 50, 50, 50, 50, 50};
+        for (int i = 0; i < 6; i++) {
+            byte[][] written = ve(cells);
+            cells[i] = 54;
+            debt.wrote(written, ve(cells));
+            debt.burned(ve(cells));
+            assertEquals(Collections.emptyList(), debt.burned());
+            assertEquals(VeTrimDebt.Check.BELONG, debt.check(ve(cells), OLD));
+        }
+        // The same in one step, from a VE that a hand edit of the whole table, one cell or half the cells made of it.
+        for (byte[][] edited : new byte[][][]{ve(51, 51, 51, 51, 51, 51), ve(52, 50, 50, 50, 50, 50),
+            ve(50, 50, 50, 54, 54, 54)}) {
+            debt.belongTo(ve(50, 50, 50, 50, 50, 50));
+            debt.sees(edited, true);
+            debt.wrote(edited, ve(54, 54, 54, 54, 54, 54));
+            assertFalse(debt.holdsTrims(ve(54, 54, 54, 54, 54, 54)));
+            debt.burned(ve(54, 54, 54, 54, 54, 54));
+            assertEquals(Collections.emptyList(), debt.burned());
+        }
+        // Burned with one cell edited on top, before the tab has seen it.
+        debt.belongTo(ve(54, 54, 54, 54, 52, 52));
+        debt.burned(ve(55, 54, 54, 54, 52, 52));
+        assertEquals(Collections.emptyList(), debt.burned());
+    }
+
+    /**
+     * Live tuning took most cells of the moved VE back to the values of Start before Restore. It wrote that VE on top
+     * of one that holds the trims, so it holds them too, also when an Undo of Restore brings it back.
+     */
+    @Test
+    void theVeFromBeforeRestoreMayHaveMostOfTheRestoredOne() {
+        byte[][] before = ve(50, 50, 50, 50, 54, 54);
+        VeTrimDebt debt = new VeTrimDebt(ve(50, 50, 50, 50, 50, 50), OLD, ve(54, 54, 54, 54, 54, 54), null);
+        debt.wrote(ve(54, 54, 54, 54, 54, 54), before);
+        debt.restoredFor(OLD, ve(50, 50, 50, 50, 50, 50), before);
+        assertFalse(debt.holdsTrims(ve(50, 50, 50, 50, 50, 50)));
+        debt.sees(before, true);
+        assertTrue(debt.holdsTrims(before));
+    }
+
+    /**
+     * Two cells had trims. The others show nothing of them: neither a session's values there, which the moved VE has
+     * and Restore's has not, nor a scale by hand made both before Restore and after it.
+     */
+    @Test
+    void onlyTheCellsTheMoveChangedTellOfTheTrims() {
+        byte[][] start = ve(50, 50, 50, 50, 50, 50);
+        byte[][] tuned = ve(50, 50, 53, 53, 53, 53);
+        byte[][] moved = ve(54, 54, 53, 53, 53, 53);
+        for (byte[][] seen : new byte[][][]{tuned, ve(51, 51, 54, 54, 54, 54)}) {
+            VeTrimDebt debt = new VeTrimDebt(tuned, OLD, moved, null);
+            debt.restoredFor(OLD, start, ve(55, 55, 54, 54, 54, 54));
+            assertTrue(debt.knows(start));
+            debt.sees(seen, true);
+            assertFalse(debt.holdsTrims(seen));
+            debt.wrote(seen, moved);
+            assertFalse(debt.holdsTrims(moved), "live tuning brought it there");
+        }
+    }
+
+    /**
+     * Restore wrote the VE for the trims of the first of two moves, which had trims in other cells. The VE from between
+     * the moves holds the first ones, though it is Restore's in all cells the second move changed.
+     */
+    @Test
+    void theVeBetweenTwoMovesHoldsTheFirstTrims() {
+        byte[][] start = ve(50, 50, 50, 50, 50, 50);
+        byte[][] between = ve(54, 54, 54, 54, 50, 50);
+        byte[][] second = ve(54, 54, 54, 54, 54, 54);
+        VeTrimDebt debt = VeTrimDebt.next(new VeTrimDebt(start, T1, between, null), between, T2, second, null);
+        debt.restoredFor(T1, start, second);
+        assertEquals(VeTrimDebt.Check.BELONG, debt.check(start, T1));
+        debt.sees(between, true);
+        assertEquals(VeTrimDebt.Check.UNKNOWN, debt.check(between, T1));
+    }
+
+    private static final int[][] LAYOUT_WIDE = {{18, 8}, {58, 8}};
+
+    /** Two tables whose first cells have these values; the others have 50. */
+    private static byte[][] wide(int... cells) {
+        byte[][] ve = new byte[2][8];
+        for (byte[] table : ve) {
+            Arrays.fill(table, (byte) 50);
+            for (int i = 0; i < cells.length; i++) {
+                table[i] = (byte) cells[i];
+            }
+        }
+        return ve;
+    }
+
+    /**
+     * The same where the first move changed 2 cells and the second 6 others: the VE from between the moves is Restore's
+     * in nearly every cell. It holds the first trims all the same, also with another cell edited and after a console
+     * restart. Restore's own VE holds none.
+     */
+    @Test
+    void theVeBetweenASmallMoveAndALargeOneHoldsTheFirstTrims() {
+        for (int moved : new int[]{54, 46}) {
+            byte[][] start = wide();
+            byte[][] between = wide(moved);
+            byte[][] second = wide(moved, moved, moved, moved);
+            byte[][] edited = wide(moved);
+            edited[0][7] = 51;
+            VeTrimDebt debt = VeTrimDebt.next(new VeTrimDebt(start, T1, between, null), between, T2, second, null);
+            debt.restoredFor(T1, start, second);
+            for (int i = 0; i < 2; i++) {
+                for (byte[][] ve : new byte[][][]{between, edited}) {
+                    for (boolean watched : new boolean[]{true, false}) {
+                        debt.sees(start, true);
+                        assertEquals(VeTrimDebt.Check.BELONG, debt.check(start, T1), moved + ", Restore's");
+                        debt.sees(ve, watched);
+                        assertEquals(VeTrimDebt.Check.UNKNOWN, debt.check(ve, T1), moved + ", between the moves");
+                        assertEquals(VeTrimDebt.Check.BELONG, debt.check(start, T1), moved + ", Restore's still");
+                    }
+                }
+                Node node = new Node();
+                debt.save(node, SIGNATURE, LAYOUT_WIDE);
+                debt = VeTrimDebt.load(node);
+                assertNotNull(debt);
+            }
+        }
+    }
+
+    /**
+     * After such a Restore live tuning starts on the VE from between the moves with the second trims, which belong to
+     * it. A VE made from that one holds none of them.
+     */
+    @Test
+    void aStartWithTheSecondTrimsMakesThemTheOnesThatBelong() {
+        byte[][] between = wide(54);
+        byte[][] second = wide(54, 54, 54, 54);
+        byte[][] edited = wide(54);
+        edited[0][7] = 51;
+        VeTrimDebt debt = VeTrimDebt.next(new VeTrimDebt(wide(), T1, between, null), between, T2, second, null);
+        debt.restoredFor(T1, wide(), second);
+        debt.sees(between, true);
+        assertEquals(VeTrimDebt.Check.BELONG, debt.check(between, T2));
+        debt.startsOn(between, T2);
+        debt.wrote(between, wide(55, 50, 50, 50, 55, 55, 55, 55));
+        debt.sees(edited, true);
+        debt.wrote(edited, second);
+        assertFalse(debt.holdsTrims(second), "live tuning brought it there");
+    }
+
+    /** With a VE that holds the trims in flash the record outlasts the check that finds them on Restore's. */
+    @Test
+    void theRecordStaysWhileFlashHoldsAVeWithTheTrimsIn() {
+        for (int moved : new int[]{54, 46}) {
+            byte[][] start = wide();
+            byte[][] after = wide(moved, moved, moved, moved);
+            VeTrimDebt debt = new VeTrimDebt(start, OLD, after, null);
+            debt.restoredFor(OLD, start, after);
+            assertTrue(debt.settled(VeTrimDebt.Check.BELONG), moved + ": none burned");
+            debt.sees(after, true);
+            debt.burned(after);
+            debt.sees(start, true);
+            assertEquals(VeTrimDebt.Check.BELONG, debt.check(start, OLD));
+            assertFalse(debt.settled(VeTrimDebt.Check.BELONG), moved + ": burned with the trims in");
+            debt.burned(start);
+            assertTrue(debt.settled(VeTrimDebt.Check.BELONG), moved + ": Restore's burned");
+        }
+    }
+
+    /**
+     * Two moves; live tuning starts on the VE the second trims belong to. The second moved VE still holds them, also
+     * with no VE burned, and the first trims stay known.
+     */
+    @Test
+    void aStartOnTheVeOfTheSecondTrimsKeepsWhatIsKnownOfTheMoves() {
+        VeTrimDebt debt = VeTrimDebt.next(VeTrimDebt.next(null, VE0, T1, VE1, null), VE1, T2, VE2, null);
+        assertEquals(VeTrimDebt.Check.UNKNOWN, debt.check(VE2, T2));
+        debt.belongTo(VE1);
+        assertEquals(VeTrimDebt.Check.BELONG, debt.check(VE1, T2));
+        assertEquals(VeTrimDebt.Check.UNKNOWN, debt.check(VE2, T2));
+        debt.burned(VE2);
+        assertEquals(VeTrimDebt.Check.CLEAR, debt.check(VE2, T2));
+        assertEquals(VeTrimDebt.Check.CLEAR, debt.check(VE2, T1));
+    }
+
+    /** A record made from one that carries all the earlier trims it may still loads. */
+    @Test
+    void earlierTrimsStayBoundedWhenRestoreMakesTheRecord() {
+        VeTrimDebt chain = new VeTrimDebt(VE0, T1, VE1, null);
+        byte[][] from = VE1;
+        for (int move = 0; move < VeTrimDebt.MAX_EARLIER; move++) {
+            byte[][] to = {{(byte) (from[0][0] + 1), (byte) (from[0][1] + 1), 10}, {9, (byte) (from[1][1] + 1), 10}};
+            chain = VeTrimDebt.next(chain, from, new double[][][]{learned(0.011 + move * 0.001), learned(0.012)}, to, null);
+            from = to;
+        }
+        Node node = new Node();
+        chain.startingWith(VE0, T3, VE1).save(node, SIGNATURE, LAYOUT);
+        assertNotNull(VeTrimDebt.load(node));
+        node.getConfig().clear();
+        chain.restoredFor(T3, VE0, VE1);
+        chain.save(node, SIGNATURE, LAYOUT);
+        VeTrimDebt loaded = VeTrimDebt.load(node);
+        assertNotNull(loaded);
+        assertEquals(VeTrimDebt.Check.BELONG, loaded.check(VE0, T3), "trims this record did not know");
     }
 }

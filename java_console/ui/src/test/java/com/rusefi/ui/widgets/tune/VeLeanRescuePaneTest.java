@@ -377,6 +377,45 @@ class VeLeanRescuePaneTest {
         assertTrue(VeLiveWindow.CLEARS_TRIMS.endsWith("this only ever adds fuel."));
     }
 
+    /**
+     * [tag:ve_restore_after_move] Move trims after the session, and Restore: the old negative trims that live tuning
+     * cleared starved those cells, so they are not counted into the fuel of Start, also where the ECU has learned a
+     * little again since. The ones it did not clear are.
+     */
+    @Test
+    void clearedTrimsStayOutOfTheVeThatRestoreBringsBackAfterAMove() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            VeAutotuneLivePaneTest.Rig rig = rigOrFail(new double[][][]{trims(-0.18), trims(0)}, new Node());
+            Map<String, Double> starved = starved(0.22, -0.18);
+            rig.frames(starved, 1);
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            rig.frames(starved, 4);
+            assertEquals(16, rig.ecu.trimWrites.size());
+            rig.pane.start.doClick();
+            assertFalse(rig.pane.liveActive());
+            rig.ecu.trims[0][1][1] = -0.02;
+            rig.ecu.running = false;
+            Map<String, Double> stands = new java.util.HashMap<>(starved);
+            stands.put(VeSampleGates.RPM, 0.0);
+            rig.frames(stands, 2);
+            assertTrue(rig.pane.moveTrims.isEnabled(), rig.pane.moveTrimsBlocked());
+            rig.pane.moveTrims.doClick();
+            rig.frames(stands, 2);
+            assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase());
+            assertEquals(49, rig.rear(1, 1), 1e-9, "the move takes the trim of now");
+            assertEquals(41, rig.rear(0, 4), 1e-9);
+            assertTrue(rig.pane.restore.isEnabled());
+            rig.pane.restore.doClick();
+            rig.frames(stands, 1);
+            assertEquals(50, rig.rear(1, 1), 1e-9, "cleared, and learned a little since");
+            assertEquals(50, rig.rear(2, 2), 1e-9, "cleared");
+            assertEquals(41, rig.rear(0, 4), 1e-9, "not cleared: part of the fuel of Start");
+            assertTrue(rig.pane.liveState.getText().contains("so fuel is as at Start, or richer where an old negative "
+                + "trim was cleared."), rig.pane.liveState.getText());
+        });
+    }
+
     // Correction B: Restore starting VE on a running engine says what it takes out and asks.
 
     private static Map<String, Double> lean() {
