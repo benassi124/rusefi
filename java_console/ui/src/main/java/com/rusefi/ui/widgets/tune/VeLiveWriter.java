@@ -301,6 +301,11 @@ final class VeLiveWriter {
         return expected != null && Arrays.deepEquals(session.veBytes(image), expected);
     }
 
+    /** The last write was Restore's. */
+    boolean restoredVe() {
+        return state == State.RESTORING || state == State.RESTORED;
+    }
+
     /** {@link #tick(double, DoubleSupplier, double[], String)} with one judged time for every table. */
     void tick(double now, DoubleSupplier since, double judged, @Nullable String hold) {
         tick(now, since, everyTable(judged), hold);

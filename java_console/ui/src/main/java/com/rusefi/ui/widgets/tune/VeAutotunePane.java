@@ -237,6 +237,11 @@ public final class VeAutotunePane extends JPanel {
     /** The working tune before live tuning's newest write, while the ECU's RAM may still hold it. */
     @Nullable
     private ConfigurationImage beforeLiveWrite;
+    /**
+     * The tables took a VE from elsewhere since live tuning stopped: a hand edit, Undo, an Apply, another tune. When the
+     * VE the session wrote last comes back after that, it is one more edit and no write of the session's.
+     */
+    private boolean editedAfterStop;
     /** ltftLoadError when live tuning began; NaN when unknown. */
     private double startLoadError = Double.NaN;
     /** What each connection proved about the load of the ECU's stored trims ([tag:ve_trim_load]). */
@@ -1273,6 +1278,7 @@ public final class VeAutotunePane extends JPanel {
     private void restart(@Nullable BinaryProtocol bp, @Nullable IniFileModel model, @Nullable ConfigurationImage image,
                          @Nullable String why) {
         flaggedFuelHeld = Collections.emptyList();
+        editedAfterStop |= !carrying;
         // The session's VE stays in the working tune, so Restore stays available as long as the INI is the same.
         boolean keep = writer != null && sameIni(model);
         if (!carrying) {
@@ -1537,6 +1543,16 @@ public final class VeAutotunePane extends JPanel {
             return;
         }
         int cleared = handEditedCells(image, live);
+        // The VE that Restore starting VE put back, into tables read again since Start: nobody edited it in Tuning.
+        boolean restored = !live && writer != null && writer.restoredVe() && writer.holdsLastWrite(image);
+        if (restored) {
+            // Often a whole ride's cells: most of the cells around them hold no data since the tables were read again.
+            if (hasData()) {
+                showDataLine("VE cells were restored: they and the cells around them lost their data; the rest is "
+                    + "kept.", true);
+            }
+            return;
+        }
         showDataLine(String.format(Locale.ROOT, "VE cells were edited in Tuning: %d %s around them lost %s data; "
             + "the rest is kept.", cleared, cleared == 1 ? "cell" : "cells", cleared == 1 ? "its" : "their")
             + (live ? " Live tuning goes on." : ""), true);
@@ -1613,6 +1629,7 @@ public final class VeAutotunePane extends JPanel {
 
     /** @param readFromImage the tables were just read again from {@code image} ({@link #carryLive}) */
     private int handEditedCells(ConfigurationImage image, boolean live, boolean readFromImage) {
+        editedAfterStop |= !live;
         byte[][] before = live ? writer.tookEdit(image) : null;
         byte[][] now = live ? writer.session.veBytes(image) : null;
         // What the tables hold: a live write still on its way reaches them once the ECU's RAM holds it.
@@ -1800,7 +1817,7 @@ public final class VeAutotunePane extends JPanel {
         if (sequence != null && sequence.tuneChanged(image)) {
             showApplyState();
         }
-        if (writer != null && ini == model && bp == protocol && baseline != null && image != null
+        if (writer != null && !editedAfterStop && ini == model && bp == protocol && baseline != null && image != null
                 && !matches(image) && writer.holdsLastWrite(image) && sameOutsideVe(image, baseline)) {
             // Live tuning's own write: the tables take it once the ECU's RAM holds it.
             beforeLiveWrite = baseline;
@@ -3704,6 +3721,7 @@ public final class VeAutotunePane extends JPanel {
         burnDue = false;
         List<VeAutotune> tunes = tunes();
         writer = new VeLiveWriter(new VeLiveSession(tunes, chosen, baseline, limits, trimsCounted()), ecu);
+        editedAfterStop = false;
         writer.keepArmed(VeKeepArmed.of(tunes, keepArmedFacts()));
         writer.session.learnsAfterStop = VeKeepArmed.learnsAfterStop(tuneLearnsTrims(), keepsArmed());
         if (!trimsFitVe()) {
@@ -4225,6 +4243,8 @@ public final class VeAutotunePane extends JPanel {
                 + "written back. Try again when that is done.");
             return;
         }
+        // The stopped session's own write once more; tables read again since Start take it as an edit.
+        editedAfterStop &= !writer.session.tunes.equals(tunes());
         // [tag:ve_result_card] Restore was sent: the result is taken back.
         closeResult();
         // [tag:ve_burn] With no session live the VE brought back is burned once the ECU took it.
