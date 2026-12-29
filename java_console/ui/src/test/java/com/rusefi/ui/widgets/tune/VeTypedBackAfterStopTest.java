@@ -15,7 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * After Stop the VE of the tune changes to another one and back to exactly the one live tuning wrote last: by hand in
- * Tuning, by Undo, by an Apply that is taken back or by a tune that is loaded.
+ * Tuning, by Undo, by an Apply that is taken back or by a tune that is loaded. Or the tables are read again after Stop,
+ * and Restore starting VE brings back the VE from Start.
  */
 class VeTypedBackAfterStopTest {
     private static final boolean METRIC = true;
@@ -37,17 +38,21 @@ class VeTypedBackAfterStopTest {
 
     /** A session took cell 1/1 from 50.0 to 54.0 and was stopped. */
     private static void afterStop(OnRig test) throws Exception, IniParsingException {
+        afterStop(1.08, 54.0, test);
+    }
+
+    private static void afterStop(double lambda, double ve, OnRig test) throws Exception, IniParsingException {
         IniFileModel ini = VeAutotuneTestModel.ini();
         SwingUtilities.invokeAndWait(() -> {
             VeAutotuneLivePaneTest.Rig rig = new VeAutotuneLivePaneTest.Rig(ini, VeAutotuneTestModel.image(METRIC), null);
-            ride(rig, 1.08, 1);
+            ride(rig, lambda, 1);
             rig.pane.start.doClick();
             assertTrue(rig.pane.liveActive(), rig.notes.toString());
-            ride(rig, 1.08, 12);
+            ride(rig, lambda, 12);
             rig.pane.start.doClick();
-            ride(rig, 1.08, 0.5);
+            ride(rig, lambda, 0.5);
             assertFalse(rig.pane.liveActive());
-            assertVe(rig, 54.0, 54.0, "after Stop");
+            assertVe(rig, ve, ve, "after Stop");
             try {
                 test.run(rig);
             } catch (Exception | IniParsingException e) {
@@ -125,23 +130,89 @@ class VeTypedBackAfterStopTest {
     void theTabKeepsWhatAnApplyWroteThatIsTakenBack() throws Exception, IniParsingException {
         afterStop(rig -> {
             ConfigurationImage before = rig.ecu.working.clone();
-            rig.pane.preview.doClick();
-            ride(rig, 1.12, 25);
-            rig.pane.preview.doClick();
-            // The preview's last readings come in while the engine stands.
-            for (int i = 0; i < 10; i++) {
-                rig.stopped();
-                rig.pane.refresh();
-            }
-            rig.pane.chooser = (parent, initial, planFor) -> initial;
-            assertTrue(rig.pane.apply.isEnabled(), rig.pane.applyBlocked());
-            rig.pane.apply.doClick();
-            rig.pane.refresh();
-            double applied = rig.rear(1, 1);
-            assertTrue(applied > 55, "applied " + applied);
-            assertVe(rig, applied, applied, "applied");
+            double applied = applyMore(rig);
             bringBack(rig, before);
             assertVe(rig, 54.0, applied, "taken back");
+        });
+    }
+
+    /** A preview at cell 1/1 that asks for more fuel, and its Apply. */
+    private static double applyMore(VeAutotuneLivePaneTest.Rig rig) {
+        rig.pane.preview.doClick();
+        ride(rig, 1.12, 25);
+        rig.pane.preview.doClick();
+        // The preview's last readings come in while the engine stands.
+        for (int i = 0; i < 10; i++) {
+            rig.stopped();
+            rig.pane.refresh();
+        }
+        rig.pane.chooser = (parent, initial, planFor) -> initial;
+        assertTrue(rig.pane.apply.isEnabled(), rig.pane.applyBlocked());
+        rig.pane.apply.doClick();
+        rig.pane.refresh();
+        double applied = rig.rear(1, 1);
+        assertTrue(applied > 55, "applied " + applied);
+        assertVe(rig, applied, applied, "applied");
+        return applied;
+    }
+
+    private static void resetData(VeAutotuneLivePaneTest.Rig rig) {
+        rig.pane.resetConfirm = (parent, text) -> true;
+        rig.pane.reset.doClick();
+        rig.pane.refresh();
+    }
+
+    private static void restore(VeAutotuneLivePaneTest.Rig rig, String at) {
+        rig.pane.restore.doClick();
+        rig.pane.refresh();
+        ride(rig, 1.08, 0.5);
+        assertEquals(VeLiveWriter.State.RESTORED, rig.pane.writer.state(), at);
+    }
+
+    /**
+     * Reset data and Apply read the tables again after Stop. Restore starting VE brings the VE from Start back to the
+     * ECU, and the tab goes on with the one before it, also in the next session, which then learns nothing there.
+     */
+    @Test
+    void theTabKeepsTheOldVeOnceTheTablesWereReadAgain() throws Exception, IniParsingException {
+        for (boolean applied : new boolean[]{false, true}) {
+            afterStop(rig -> {
+                String at = applied ? "Apply, then Restore" : "Reset data, then Restore";
+                double held = 54.0;
+                if (applied) {
+                    held = applyMore(rig);
+                } else {
+                    resetData(rig);
+                }
+                restore(rig, at);
+                assertVe(rig, 50.0, held, at);
+                rig.pane.start.doClick();
+                assertTrue(rig.pane.liveActive(), rig.notes.toString());
+                ride(rig, 1.0, 5);
+                assertVe(rig, 50.0, held, at + ", the next session");
+                assertEquals(0, rig.pane.tunesForUnitTest().get(REAR).hits(1, 1), at + ": every reading is refused");
+            });
+        }
+    }
+
+    /**
+     * A session took fuel out, 50.0 to 49.2, and after Reset data Restore starting VE brings the 50.0 back. The cell needs
+     * 50.3, and the next session, on the table of the 49.2, first takes fuel out of it.
+     */
+    @Test
+    void theNextStartAfterResetDataAndRestoreTakesFuelOut() throws Exception, IniParsingException {
+        afterStop(0.984, 49.2, rig -> {
+            resetData(rig);
+            restore(rig, "restored");
+            assertVe(rig, 50.0, 49.2, "restored");
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            double lowest = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < 60; i++) {
+                ride(rig, 1.006, 0.25);
+                lowest = Math.min(lowest, rig.rear(1, 1));
+            }
+            assertEquals(49.5, lowest, 1e-9, "the lowest VE the session wrote");
         });
     }
 
@@ -195,9 +266,7 @@ class VeTypedBackAfterStopTest {
                 }
                 ConfigurationImage before = rig.ecu.working.clone();
                 double held = rig.rear(1, 1);
-                rig.pane.restore.doClick();
-                ride(rig, 1.08, 0.5);
-                assertEquals(VeLiveWriter.State.RESTORED, rig.pane.writer.state(), at);
+                restore(rig, at);
                 assertVe(rig, 50.0, 50.0, at + ", restored");
                 ConfigurationImage restored = rig.ecu.working.clone();
                 bringBack(rig, before);
