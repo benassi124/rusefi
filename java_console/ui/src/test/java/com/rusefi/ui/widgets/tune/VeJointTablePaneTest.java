@@ -378,9 +378,14 @@ class VeJointTablePaneTest {
             javax.swing.JButton show = rig.pane.resultCard.showButtons.get(VeSessionResult.Line.DONE);
             assertTrue(show.isEnabled());
             show.doClick();
-            layout(rig, rig.pane.getWidth(), 600);
             VeTableView view = rig.pane.tableView;
-            assertTrue(view.showsJoint());
+            // In a low font the result card leaves room for both tables: then lower, until they do not fit.
+            int height = 600;
+            do {
+                layout(rig, rig.pane.getWidth(), height);
+                height -= 10;
+            } while (!view.showsJoint() && height > 400);
+            assertTrue(view.showsJoint(), "two tables do not fit");
             List<int[]> rear = view.grids.get(REAR).outlined();
             List<int[]> front = view.grids.get(FRONT).outlined();
             assertNotEquals(outlined(view.grids.get(REAR)), outlined(view.grids.get(FRONT)));

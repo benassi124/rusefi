@@ -116,7 +116,7 @@ class VeHoverTextTest {
                     rig.pane.start.doClick();
                     assertTrue(rig.pane.liveActive(), rig.notes.toString());
                 }
-                for (int[] size : new int[][]{{2600, 1400}, {900, 700}}) {
+                for (int[] size : new int[][]{{2600, 1400}, {900, tooLowForBoth(rig, 900)}}) {
                     for (VeTableCells.View shown : VeTableCells.View.values()) {
                         rig.pane.setSize(size[0], size[1]);
                         view.cylinders[BOTH].setEnabled(true);
@@ -130,6 +130,7 @@ class VeHoverTextTest {
                 }
             }
             view.cylinders[0].doClick();
+            VeTableViewTest.layout(rig.pane);
             view.grids.get(0).table.changeSelection(1, 1, false, false);
             collect(rig.pane, lines, wrapped);
             assertEquals(Collections.emptySet(), lines);
@@ -141,6 +142,19 @@ class VeHoverTextTest {
             assertTrue(wrapped.stream().anyMatch(words -> words.startsWith("Both tables do not fit readably here")),
                 wrapped.toString());
         });
+    }
+
+    /** The greatest height up to 700 at which a pane this wide has no room for both tables, whatever the font. */
+    private static int tooLowForBoth(VeAutotuneLivePaneTest.Rig rig, int width) {
+        rig.pane.tableView.setView(VeTableCells.View.VE);
+        for (int height = 700; height > 400; height -= 10) {
+            rig.pane.setSize(width, height);
+            VeTableViewTest.layout(rig.pane);
+            if (!rig.pane.tableView.cylinders[BOTH].isEnabled()) {
+                return height;
+            }
+        }
+        throw new AssertionError("both tables fit at every height");
     }
 
     /** The plain hover texts longer than a wrapped one is wide, and the words of the wrapped ones. */
