@@ -1279,15 +1279,17 @@ final class VeCellTarget extends JComponent {
     }
 
     /**
-     * The cell box's line as it fits this width in this font: a bracket after the last part ({@link VeCockpit#PARTS},
-     * the AFR difference) is left out first, then the leading word ("Wants ", "Collecting · ", "Average "), then the change, so a
-     * narrow box never cuts the data share.
+     * The cell box's line as it fits this width in this font: the ECU's trim at its end ([tag:ve_after_stop]) is left
+     * out first, then a bracket after the last part ({@link VeCockpit#PARTS}, the AFR difference), then the leading word
+     * ("Wants ", "Collecting · ", "Average "), then the change, so a narrow box never cuts the data share.
      */
     static String fitted(String detail, FontMetrics metrics, int width) {
         String shown = detail;
-        int bracket = shown.lastIndexOf(VeCockpit.PARTS + "(");
-        if (bracket > 0 && metrics.stringWidth(shown) > width) {
-            shown = shown.substring(0, bracket);
+        for (String last : new String[]{VeCockpit.PARTS + VeTableCells.ECU_TRIM, VeCockpit.PARTS + "("}) {
+            int at = shown.lastIndexOf(last);
+            if (at > 0 && metrics.stringWidth(shown) > width) {
+                shown = shown.substring(0, at);
+            }
         }
         if (metrics.stringWidth(shown) > width) {
             for (String lead : new String[]{"Wants ", "Collecting" + VeCockpit.PARTS, VeCockpit.AVERAGE}) {

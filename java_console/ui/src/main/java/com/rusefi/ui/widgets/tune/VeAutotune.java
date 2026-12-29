@@ -1591,6 +1591,12 @@ final class VeAutotune {
         return trims == null ? 0 : trims[row][col];
     }
 
+    /** The ECU's learned trims as they were read and fit this table ({@link #setTrims}), per cell as fractions, or null. */
+    @Nullable
+    double[][] trims() {
+        return trims;
+    }
+
     /** @param trims per cell as fractions, the VE table's shape; null counts none */
     void setTrims(@Nullable double[][] trims) {
         setTrims(trims, Double.NaN);
@@ -2074,9 +2080,10 @@ final class VeAutotune {
      * ({@link #measuredSinceWritePercent}, at least {@link #MIN_WEIGHT} of them). The write rescales the kept share by
      * the change; where a lean reading does not answer the fuel, that share reads rich after an addition while the
      * readings since still read lean. Below the warning rows a removal is due as before. The one rule for live tuning
-     * ({@link VeLiveSession#due}, {@link VeLiveSession#shownProposal}), the screen outside it ({@link #shownProposal})
-     * and Apply ({@link VeApplyPlan}). A positive trim learned after those readings never makes them read rich: they
-     * are judged against at most the VE alone, as live tuning (trim 0) judges them.
+     * ({@link VeLiveSession#due}, {@link VeLiveSession#shownProposal}), the screen after its Stop ({@link
+     * VeLiveSession#stoppedProposal}) and outside it ({@link #shownProposal}) and Apply ({@link VeApplyPlan}). A
+     * positive trim learned after those readings never makes them read rich: they are judged against at most the VE
+     * alone, as live tuning (trim 0) judges them.
      * @param cell a proposal of this cell; it takes fuel out where it is below the fuel the cell gets now
      *             ({@link VeCellProposal#trimOnlyVe}, the VE itself where no trim moves in)
      */
@@ -2095,9 +2102,9 @@ final class VeAutotune {
     }
 
     /**
-     * What the screen shows of a cell outside live tuning: {@link #proposal(int, int)}, with a removal that waits for
-     * the readings since the cell's last write shown as live tuning shows it
-     * ([tag:ve_removal_waits_for_since_write]).
+     * What the screen shows of a cell where no session's cells are shown ([tag:ve_after_stop]): Apply's plan,
+     * {@link #proposal(int, int)}, with a removal that waits for the readings since the cell's last write shown as live
+     * tuning shows it ([tag:ve_removal_waits_for_since_write]).
      */
     VeCellProposal shownProposal(int row, int col) {
         return heldForReadingsSinceWrite(row, col, proposal(row, col), limits);

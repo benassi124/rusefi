@@ -713,7 +713,8 @@ final class VeCockpit extends JPanel {
      * and how much of its data is there, "Wants -1.2 % · data 60 %", or "Collecting · data 60 %" with too little data
      * to say; where no change builds why not ({@link #INSIDE_BAND}, {@link #CHECKING}, {@link #NO_FUEL_OUT}); for a
      * just changed cell whose readings since read outside its band what they measure ({@link #MEASURED}); for a done
-     * cell the average it is judged by and its band, "Average 4.4 % rich · band ± 5 %" ({@link #average}). In the
+     * cell the average it is judged by and its band, "Average 4.4 % rich · band ± 5 %" ({@link #average}), after Stop
+     * with the trim the ECU has there, "ECU trim +8 %", which the wideband reads too ([tag:ve_after_stop]). In the
      * AFR error view the error's AFR difference at the cell's target follows in brackets, "(+0.29 AFR)": the per cent
      * is the value in the box. With nothing else to say, a touched cell's sentence ({@link VeTableCells#changedText}).
      * Parts are joined by {@link #PARTS}; empty when there is nothing to say. Display only.
@@ -751,7 +752,8 @@ final class VeCockpit extends JPanel {
             // [tag:ve_cell_marks] Never behind the cell's own words.
             return VeTableCells.changedText(source, table, row, col);
         }
-        return String.join(PARTS, parts);
+        return String.join(PARTS, parts) + (cell.status == VeCellProposal.Status.WITHIN_DEADBAND
+            ? VeTableCells.trimAfterStopPart(source, table, row, col, cell) : "");
     }
 
     /** Between the parts of the cell box's line; the box leaves out a bracket after the last one first. */

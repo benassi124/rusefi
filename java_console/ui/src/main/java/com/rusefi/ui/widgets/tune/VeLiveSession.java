@@ -425,6 +425,20 @@ final class VeLiveSession {
         if (!(cell.newVe < cell.oldVe)) {
             return cell;
         }
+        boolean unread = trimsCounted && (waitsForRun || !Double.isNaN(trimsUnreadSeconds(table)));
+        return floor(table, row, col, cell, unread ? null : trimRead[table], limits, true);
+    }
+
+    /**
+     * {@link #floor(int, int, int, VeCellProposal)} of a leaner proposal.
+     * @param trims the trims the ECU has, or null where they are not known; without {@link #trimsCounted} they do not
+     *              matter
+     * @param limits the limits the allowance goes by
+     * @param running live tuning runs; else a trim that comes back only after Stop ({@link #learnsAfterStop}) is one the
+     *                ECU gives back
+     */
+    private VeCellProposal floor(int table, int row, int col, VeCellProposal cell, @Nullable double[][] trims,
+                                 VeLimits limits, boolean running) {
         if (trimsMismatch(table)) {
             return cell.unread(VeCellProposal.TrimHold.MISMATCH);
         }
@@ -444,15 +458,18 @@ final class VeLiveSession {
             learns = trimLearns[table];
             afterStop = !learns && learnsAfterStop;
         } else {
-            if (trimsCounted && (waitsForRun || trimRead[table] == null
-                    || !Double.isNaN(trimsUnreadSeconds(table)))) {
+            if (trimsCounted && trims == null) {
                 return cell.unread(VeCellProposal.TrimHold.UNREAD);
             }
             learns = ecuRelearns(table, row, col);
             afterStop = !learns && relearnsAfterStop(table, row, col);
-            trim = trimsCounted ? trimRead[table][row][col] : 0;
+            trim = trimsCounted ? trims[row][col] : 0;
         }
-        double allowance = allowance(table, row);
+        if (!running) {
+            learns |= afterStop;
+            afterStop = false;
+        }
+        double allowance = allowance(table, row, limits);
         // [tag:ve_flagged_fuel_excess] The floor counts the factor as the removal was computed from it.
         double factor = cell.removalFactor();
         VeTrimFloor.Result limited = VeTrimFloor.limit(cell.newVe, cell.oldVe, factor, trim,
@@ -552,6 +569,23 @@ final class VeLiveSession {
             return cell.checkingSinceWrite();
         }
         return cell;
+    }
+
+    /**
+     * [tag:ve_after_stop] What the screen shows of a cell after this session's Stop: judged as the session judged it and
+     * the next Start judges it. The ECU's learned trims stay in the ECU, so they do not divide what the cell needs
+     * ({@link #proposal}); they hold a leaner VE back as in the session ([tag:ve_trim_floor]), by the trims the tab read
+     * last. The operator's limits count as they are set, and no session limit: the next Start begins a new one. A
+     * removal that waits for the readings since the cell's last write is shown as in {@link #shownProposal}. Display
+     * only; it decides nothing, and Apply's plan is another one ({@link VeAutotune#shownProposal}).
+     */
+    VeCellProposal stoppedProposal(int table, int row, int col) {
+        VeAutotune tune = tunes.get(table);
+        VeCellProposal cell = tune.proposal(row, col, 0, tune.isLocked(row, col), false);
+        if (cell.newVe < cell.oldVe) {
+            cell = floor(table, row, col, cell, tune.trims() != null ? tune.trims() : trimRead[table], tune.limits(), false);
+        }
+        return cell.waitsForTrims() ? cell : tune.heldForReadingsSinceWrite(row, col, cell, tune.limits());
     }
 
     /** The proposal's weight against {@link #dueWeight}. */
@@ -983,10 +1017,14 @@ final class VeLiveSession {
 
     /** The leaner step the floor allows in the row: its leaner step limit, at most 5 % or 2 % ([tag:ve_trim_floor]). */
     double allowance(int table, int row) {
+        return allowance(table, row, limits);
+    }
+
+    private double allowance(int table, int row, VeLimits limits) {
         if (!Double.isNaN(allowanceForUnitTest)) {
             return allowanceForUnitTest;
         }
-        boolean high = highLoad(table, row);
+        boolean high = tunes.get(table).highLoadRows(limits)[row];
         return VeTrimFloor.allowance(limits.maxStepDown(high), high);
     }
 

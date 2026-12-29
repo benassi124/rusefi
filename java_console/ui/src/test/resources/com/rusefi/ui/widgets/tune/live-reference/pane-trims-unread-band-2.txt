@@ -87,7 +87,7 @@ trims asked t 26.6400/403aa3d70a3d7036
 press Stop t 29.1600/403d28f5c28f5bac
 burn 1 t 29.1600/403d28f5c28f5bac tune [-24, 3, -48, 7, -72, 11, -96, 15, -120, 19, 30, 0, 50, 0, 70, 0, 90, 0, -112, 1, -92, 1, -72, 1, -52, 1, -32, 1, -32, 1, -12, 1, 8, 2, 28, 2, 48, 2, 48, 2, 126, 2, 88, 2, 108, 2, -128, 2, -128, 2, -108, 2, -88, 2, -68, 2, -48, 2, -12, 1, 8, 2, 28, 2, 48, 2, 68, 2, 68, 2, 88, 2, 108, 2, -128, 2, -108, 2, -108, 2, 114, 2, -68, 2, -48, 2, -28, 2, -28, 2, -8, 2, 12, 3, 32, 3, 52, 3, -24, 3, -48, 7, -72, 11, -96, 15, -120, 19, 30, 0, 50, 0, 70, 0, 90, 0, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, 14, 0, 0, 4, 0, 0, 1, 0]
 state t 29.2800/403d47ae147ae0ca STOPPED "Stopped. This session: Rear: 1 cell changed, largest +10.0 %; Front: 1 cell changed, largest -7.9 %."
-t 29.2800/403d47ae147ae0ca tab "Stopped. This session: Rear: 1 cell changed, largest +10.0 %; Front: 1 cell changed, largest -7.9 %." "2 cells not burned yet. Press Burn to ECU to keep them." counts [[1, 0, 0], [0, 1, 0]]
+t 29.2800/403d47ae147ae0ca tab "Stopped. This session: Rear: 1 cell changed, largest +10.0 %; Front: 1 cell changed, largest -7.9 %." "2 cells not burned yet. Press Burn to ECU to keep them." counts [[1, 0, 0], [1, 0, 0]]
 hash t 30.1200/403e1eb851eb849c 1e2f1d0ccbd061ff
 burn lands t 30.2400/403e3d70a3d709ba
 end t 30.2400/403e3d70a3d709ba
@@ -152,7 +152,7 @@ end shown Rear c2 r1 VE "52.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c3 r1 VE "54.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c4 r1 VE "56.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c0 r2 VE "56.0" CHANGE "" ERROR "" DATA ""
-end shown Rear c1 r2 VE "63.8" CHANGE "+10.0" ERROR "-1.0" DATA "25.1" DONE TOUCHED kept mark 63.8000/404fe66666666667 at 4080 ms
+end shown Rear c1 r2 VE "63.8" CHANGE "+10.0" ERROR "0.0" DATA "25.1" DONE TOUCHED kept mark 63.8000/404fe66666666667 at 4080 ms
 end shown Rear c2 r2 VE "60.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c3 r2 VE "62.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c4 r2 VE "64.0" CHANGE "" ERROR "" DATA ""
@@ -172,7 +172,7 @@ end shown Front c2 r1 VE "62.0" CHANGE "" ERROR "" DATA ""
 end shown Front c3 r1 VE "64.0" CHANGE "" ERROR "" DATA ""
 end shown Front c4 r1 VE "66.0" CHANGE "" ERROR "" DATA ""
 end shown Front c0 r2 VE "66.0" CHANGE "" ERROR "" DATA ""
-end shown Front c1 r2 VE "62.6" CHANGE "-7.9" ERROR "-2.0" DATA "7.1" TOUCHED kept mark 62.6000/404f4ccccccccccd at 22080 ms
+end shown Front c1 r2 VE "62.6" CHANGE "-7.9" ERROR "-0.1" DATA "7.1" DONE TOUCHED kept mark 62.6000/404f4ccccccccccd at 22080 ms
 end shown Front c2 r2 VE "70.0" CHANGE "" ERROR "" DATA ""
 end shown Front c3 r2 VE "72.0" CHANGE "" ERROR "" DATA ""
 end shown Front c4 r2 VE "74.0" CHANGE "" ERROR "" DATA ""

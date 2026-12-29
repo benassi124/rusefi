@@ -6763,16 +6763,17 @@ public final class VeAutotunePane extends JPanel {
         }
 
         /**
-         * What the cell offers: within the live session's limits while live tuning writes, as the session shows it;
-         * outside it, after Stop too, a removal that waits for the readings since the cell's last write as Apply's plan
-         * holds it ([tag:ve_removal_waits_for_since_write]), also where the stopped session took no more fuel out of
-         * the table.
+         * What the cell offers, for every view, count, list and text. [tag:ve_after_stop] While the views show the live
+         * session ({@link #sessionIndex}), after its Stop too, as live tuning judges it: the ECU's learned trims are not
+         * part of what the cell needs. Else as Apply's plan has it, which moves those trims into the VE.
          */
         VeCellProposal proposal(int row, int col) {
-            if (liveActive() && writer.session.tunes.contains(tune)) {
-                return writer.session.shownProposal(index, row, col);
+            int session = sessionIndex(tune);
+            if (session < 0) {
+                return tune.shownProposal(row, col);
             }
-            return tune.shownProposal(row, col);
+            return liveActive() ? writer.session.shownProposal(session, row, col)
+                : writer.session.stoppedProposal(session, row, col);
         }
     }
 
@@ -6832,6 +6833,11 @@ public final class VeAutotunePane extends JPanel {
         public double dueShare(int table, int row, int col) {
             int session = sessionIndex(tune(table));
             return liveActive() && session >= 0 ? writer.session.dueShare(session, row, col) : Double.NaN;
+        }
+
+        @Override
+        public boolean trimsOnOtherLoad() {
+            return trimsCounted() && !trimsFitVe();
         }
 
         @Override

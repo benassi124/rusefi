@@ -59,7 +59,10 @@ final class VeTableCells {
 
         VeAutotune tune(int table);
 
-        /** What the cell offers now: within the live session's limits while it writes. */
+        /**
+         * What the cell offers now: within the live session's limits while it writes, by the same judgement after its
+         * Stop, else what Apply writes ([tag:ve_after_stop]).
+         */
         VeCellProposal proposal(int table, int row, int col);
 
         /** The cell's fuel change since live tuning's Start as a fraction; NaN while no live session holds the table. */
@@ -85,6 +88,14 @@ final class VeTableCells {
 
         /** Live tuning takes no more fuel out of this table in its session ({@link VeLiveSession#removalStop}). */
         default boolean takesNoFuelOut(int table) {
+            return false;
+        }
+
+        /**
+         * The ECU adds trims that it keeps by another load than the VE's ([tag:ve_trim_other_load]): no read of them
+         * tells what a cell of this table gets.
+         */
+        default boolean trimsOnOtherLoad() {
             return false;
         }
 
@@ -520,6 +531,33 @@ final class VeTableCells {
         return needs(cell) < 0 && source.takesNoFuelOut(table);
     }
 
+    /** Before the trim the ECU has in a cell; a narrow box leaves this part out first. */
+    static final String ECU_TRIM = "ECU trim ";
+    /** The smallest trim a cell's line names, in percent. */
+    private static final double NAMED_TRIM_PERCENT = 0.5;
+
+    /** " · ECU trim -10 %" for the end of a cell's line; empty for a trim too small to name. */
+    private static String trimPart(double trim) {
+        double percent = Math.rint(trim * 1000) / 10;
+        return Math.abs(percent) < NAMED_TRIM_PERCENT ? ""
+            : VeCockpit.PARTS + ECU_TRIM + (percent < 0 ? "-" : "+") + amount(percent) + " %";
+    }
+
+    /** [tag:ve_after_stop] {@link #trimPart} of {@link #trimAfterStop}. */
+    static String trimAfterStopPart(Source source, int table, int row, int col, VeCellProposal cell) {
+        return trimPart(trimAfterStop(source, table, row, col, cell));
+    }
+
+    /**
+     * [tag:ve_after_stop] The trim the tab last read in a cell of a stopped session, as a fraction. The cell is judged
+     * by its VE alone, and the wideband reads its fuel with this trim on top, so a done cell need not read on target.
+     * 0 where the ECU counts none, while live tuning runs and outside a session, and for a locked cell.
+     */
+    private static double trimAfterStop(Source source, int table, int row, int col, VeCellProposal cell) {
+        return source.live() || Double.isNaN(source.sinceStart(table, row, col)) || source.trimsOnOtherLoad()
+            || cell.status == VeCellProposal.Status.LOCKED ? 0 : source.tune(table).trim(row, col);
+    }
+
     /** [tag:ve_cell_marks] {@link Mark#TOUCHED} as a bit when the cell holds a kept touched mark, else 0. */
     static int touchedMark(Source source, int table, int row, int col) {
         return source.remembered(table, row, col) != null ? 1 << Mark.TOUCHED.ordinal() : 0;
@@ -693,7 +731,7 @@ final class VeTableCells {
 
     /**
      * [tag:ve_after_stop] Who makes a cell's coming change: "the next update " while live tuning writes, "a new Start "
-     * after Stop (nothing is sent then), "Apply " outside a session.
+     * after Stop (nothing is sent then, and the cell is judged as that Start judges it), "Apply " outside a session.
      */
     static String whoChanges(Source source, boolean session) {
         return !session ? "Apply " : source.live() ? "the next update " : "a new Start ";
@@ -1007,7 +1045,9 @@ final class VeTableCells {
                         + (session ? "; " + sofar : "") + ".";
                 }
                 return "Done: reads within ± " + VeLimits.number(doneWithin(table, row, cell) * 100)
-                    + " % AFR error of its target, so it is left alone" + (session ? "; " + sofar : "") + ".";
+                    + " % AFR error of its target"
+                    + (trimAfterStopPart(source, table, row, col, cell).isEmpty() ? "" : WITHOUT_TRIM)
+                    + ", so it is left alone" + (session ? "; " + sofar : "") + ".";
             case SESSION_LIMIT:
                 if (VeCockpit.lastStep(cell)) {
                     // [tag:ve_session_limit_step] The step to the limit is still to go out.
@@ -1020,7 +1060,7 @@ final class VeTableCells {
                     + source.limits().sessionText() + ".";
             case LIMITED:
                 if (cell.trimHold == VeCellProposal.TrimHold.HELD) {
-                    return held(cell);
+                    return session && !source.live() ? heldAfterStop(cell) : held(cell);
                 }
                 if (removalRefused(source, table, cell)) {
                     return asks + NO_FUEL_OUT_SENTENCE + (session ? "; " + sofar : "") + ".";
@@ -1088,6 +1128,15 @@ final class VeTableCells {
             + "stopped.");
     }
 
+    /** [tag:ve_after_stop] {@link #held} after Stop: the VE follows a trim the ECU gives back only after Start. */
+    private static String heldAfterStop(VeCellProposal cell) {
+        return cell.heldByTrim() && cell.trimLearns ? "Held: " + takesOut(cell) + ". A new Start takes more out "
+            + (cell.trimOnOtherLoad ? "if" : "once") + " the ECU gives it back." : held(cell);
+    }
+
+    /** [tag:ve_after_stop] In a done cell's sentence after Stop, where the ECU has a trim: the wideband reads it too. */
+    static final String WITHOUT_TRIM = " without the ECU's trim";
+
     /** [tag:ve_trim_other_load] What a cell held by a trim does while the ECU learns its trims, under a VE override. */
     static final String TRIM_FOLLOWS_OTHER_LOAD = "The VE follows if the ECU gives it back.";
 
@@ -1134,6 +1183,9 @@ final class VeTableCells {
         }
         if (cell.trimHold == VeCellProposal.TrimHold.HELD || cell.trimHold == VeCellProposal.TrimHold.CUT) {
             text.append(String.format(Locale.ROOT, "; ECU trim %+.1f %% stays", cell.holdingTrim * 100));
+        } else if (!trimAfterStopPart(source, table, row, col, cell).isEmpty()) {
+            text.append(String.format(Locale.ROOT, "; ECU trim %+.1f %% stays",
+                trimAfterStop(source, table, row, col, cell) * 100));
         }
         double seconds = tune.secondsSinceChange(row, col);
         String whose = tune.everChanged(row, col) ? SINCE_CHANGE : "";
