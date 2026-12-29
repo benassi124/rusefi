@@ -212,7 +212,7 @@ class VeAutotuneLivePaneTest {
 
         /** Some cell of a VE table has a larger VE after than before. */
         private boolean addsFuel(ConfigurationImage before, ConfigurationImage after) {
-            for (int t = 0; t < 2; t++) {
+            for (int t = 0; t < Math.min(2, ini.getVeAnalyzeMaps().size()); t++) {
                 Double[][] old = VeOldLimits.tune(new VeAutotune(ini, before, ini.getVeAnalyzeMaps().get(t))).ve.values;
                 Double[][] now = VeOldLimits.tune(new VeAutotune(ini, after, ini.getVeAnalyzeMaps().get(t))).ve.values;
                 for (int r = 0; r < old.length; r++) {
@@ -567,9 +567,12 @@ class VeAutotuneLivePaneTest {
             assertEquals(rig.pane.sessionText(), rig.pane.sessionLine.getText(), "Start shows at once");
             rig.frames(lean(), 12);
             // Counts that only grow with data may wait half a second; a confirmed write shows at once.
-            String changed = rig.pane.sessionText().replaceAll(" \\d+ done.*", "");
-            assertTrue(changed.matches("Rear: [1-9]\\d* changed,"), changed);
-            assertTrue(rig.pane.sessionLine.getText().startsWith(changed), rig.pane.sessionLine.getText());
+            String counts = "Front: \\d+ done, \\d+ still off, \\d+ ride more\\.";
+            assertTrue(rig.pane.sessionText().matches(counts), rig.pane.sessionText());
+            assertTrue(rig.pane.sessionLine.getText().matches(counts), rig.pane.sessionLine.getText());
+            int changed = rig.pane.writer.session.changedCells();
+            assertTrue(changed > 0);
+            assertEquals(VeLiveWriter.running(changed), rig.pane.liveState.getText());
             rig.pane.start.doClick();
             assertEquals(rig.pane.sessionText(), rig.pane.sessionLine.getText(), "Stop shows at once");
             assertTrue(rig.pane.liveState.getText().matches("Stopped\\. This session: Rear: [1-9]\\d* cells? changed.*"),
@@ -732,11 +735,14 @@ class VeAutotuneLivePaneTest {
             rig.pane.start.doClick();
             rig.frames(veryLean, 20);
             rig.pane.start.doClick();
-            // The live line says what changed; the session line what is left: the rear cell is at the session limit.
-            // [tag:ve_changed_count] After Stop the cells' state, in the cell box's words.
+            // The live line says what changed; the counts what is left: the rear cell is at the session limit.
+            // [tag:ve_changed_count] After Stop the cells' state, in the To do view's words.
             // words-4: "done", as the box ("Done - move on") and the legend say it.
-            assertTrue(rig.pane.sessionText().startsWith("Now: Rear: 1 wants a change, 0 done, 0 checking, "
-                + "0 collecting; Front: 0 want a change, 1 done"), rig.pane.sessionText());
+            rig.pane.resultCard.ok.doClick();
+            assertEquals("Now: Front: 1 done, 0 still off, 0 ride more, 19 no data yet.", rig.pane.sessionText());
+            rig.pane.showCockpit();
+            assertEquals("Done 0 · Still off 1 · Ride more 0 · No data yet 19",
+                rig.pane.cockpit.countsForUnitTest().replace('\u00a0', ' '), "the rear table shows");
             assertTrue(rig.pane.liveState.getText().startsWith("Stopped. This session: Rear: 1 cell changed"),
                 rig.pane.liveState.getText());
         });
@@ -776,8 +782,10 @@ class VeAutotuneLivePaneTest {
             assertEquals("Fuel change since Start, %", view.caption.getText(), "after Stop the session shows");
             assertTrue(rig.pane.liveState.getText().startsWith("Stopped. This session: Rear: 1 cell changed"),
                 rig.pane.liveState.getText());
-            assertTrue(rig.pane.sessionText().startsWith("Now: Rear: 0 want a change, 1 done"),
-                "said once: " + rig.pane.sessionText());
+            assertEquals(" ", rig.pane.sessionText(), "said once: the result card has the counts");
+            rig.pane.showCockpit();
+            assertEquals("Done 1 · Still off 0 · Ride more 0 · No data yet 19",
+                rig.pane.cockpit.countsForUnitTest().replace('\u00a0', ' '));
 
             // 8 % rich at another cell, in a preview: the views show the proposal, not the stopped session.
             rig.pane.preview.doClick();

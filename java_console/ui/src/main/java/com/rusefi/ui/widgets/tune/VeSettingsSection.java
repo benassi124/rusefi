@@ -44,8 +44,7 @@ final class VeSettingsSection extends JPanel {
         + "they are easier to read. Normal shows the middle of the last half second of readings and changes at most 3 "
         + "times a second; Strong the last 0.8 s, at most 2 times a second. A real change then shows about half a "
         + "second later (Strong: about a second). Off shows each reading as it comes. The tool keeps learning from "
-        + "every reading, and the target, the colours and the LEAN warning do not wait. You can change this while "
-        + "live tuning runs.";
+        + "every reading, and the target and the LEAN warning do not wait. You can change this while live tuning runs.";
     /** Height of the open section against the pane's, so that the tables keep the rest. */
     static final double MAX_SHARE = 0.4;
 

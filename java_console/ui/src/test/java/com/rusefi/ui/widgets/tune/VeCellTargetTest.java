@@ -169,6 +169,10 @@ public class VeCellTargetTest {
                 }
             }
             assertFalse(VeCellTarget.TIP.isEmpty(), "the box explains its marks");
+            // [tag:ve_locked_fit] The line of a locked cell names no change to come and no data share.
+            String tip = new VeCellTarget().getToolTipText();
+            assertTrue(VeHoverTextTest.read(tip).endsWith(" On a locked cell it says how far off it reads and the VE "
+                + "that would fit."), tip);
         });
     }
 

@@ -282,7 +282,7 @@ class VeCellGridLookTest {
      * Pixels of the badge's colour and of its tick's colour strictly inside a badge of this side in the cell's top right
      * corner: clear of the frame along the cell's sides and a pixel off the slanted edge.
      */
-    private static int[] badgeInside(BufferedImage cell, Dimension size, int badge, int frame, Color done, Color tick) {
+    static int[] badgeInside(BufferedImage cell, Dimension size, int badge, int frame, Color done, Color tick) {
         int[] found = new int[2];
         int x0 = size.width - badge;
         for (int y = frame; y < badge; y++) {
@@ -302,11 +302,11 @@ class VeCellGridLookTest {
     }
 
     /**
-     * A done cell that changed since Start or was just written still shows it: the solid frame of a write over the done
-     * frame, fading back to it; the dots of a change on the done frame's outer line.
+     * [tag:ve_one_mark] A done cell just written shows the frame of the write alone and then its done frame and badge
+     * again; that it changed since Start leaves no trace on it.
      */
     @Test
-    void aDoneCellStillShowsThatItChangedOrWasJustWritten() throws Exception {
+    void aDoneCellShowsAFreshWriteAloneAndNoDotsOfAChange() throws Exception {
         onEdt(() -> {
             VeTableViewTest.Fake fake = new VeTableViewTest.Fake();
             VeTableViewTest.Clock clock = new VeTableViewTest.Clock();
@@ -327,25 +327,113 @@ class VeCellGridLookTest {
             }
             assertEquals(0, share(alone, 0, new Dimension(size.width * 2 / 3, size.height), text), 0.001,
                 "no dots on a done cell that did not change, left of the badge");
-            // Just written: the solid frame over the done frame...
+            // Just written: the solid frame of the write, the whole width as the badge waits with the done frame...
             cells.writtenAt[0][4] = clock.now;
             BufferedImage written = paintCell(grid, 0, 4, size);
-            // Left of the badge, which keeps the top right corner whatever the font makes the cell's size.
             for (int y = 0; y < VeCellMarks.px(grid.unit(), VeCellMarks.WRITTEN_LINE); y++) {
-                assertTrue(share(written, y, new Dimension(size.width * 2 / 3, size.height), text) > 0.9,
-                    "the written frame shows on a done cell, line " + y);
+                assertTrue(share(written, y, size, text) > 0.9, "the written frame shows on a done cell, line " + y);
             }
-            // ...fading back to the done frame.
-            clock.now += VeTableCells.WRITTEN_MILLIS + 1;
-            assertTrue(near(new Color(paintCell(grid, 0, 4, size).getRGB(size.width / 2, 0)), done), "faded");
-            // Changed since Start: the dots on the done frame's outer line, its inner line stays.
+            assertEquals(0, count(written, done), "no done frame, no badge");
+            clock.now += VeTableCells.WRITTEN_MILLIS - 100;
+            assertEquals(0, count(paintCell(grid, 0, 4, size), done), "nor while the last of it fades");
+            // ...and the done frame and its badge as before once it ended.
+            clock.now += 101;
+            assertSamePixels(alone, paintCell(grid, 0, 4, size), "faded");
+            // Changed since Start: not a pixel differs.
             cells.sinceStart = true;
             cells.change[0][4] = 0.05;
-            BufferedImage changed = paintCell(grid, 0, 4, size);
-            double dots = share(changed, 0, size, text);
-            assertTrue(dots > 0.3 && dots < 0.7, "dots on the done frame " + dots);
-            assertTrue(near(new Color(changed.getRGB(size.width / 2, line - 1)), done), "the done frame's inner line");
+            assertSamePixels(alone, paintCell(grid, 0, 4, size), "changed");
         });
+    }
+
+    /**
+     * [tag:ve_one_mark] Of just written, done, changed since Start and touched a cell shows the first that holds, exactly
+     * as it shows that one alone. A status shape, the padlock and the data circle stay with each of them.
+     */
+    @Test
+    void aCellShowsTheFirstOfItsMarksOnly() throws Exception {
+        for (boolean dark : new boolean[]{false, true}) {
+            withTheme(dark, () -> {
+                VeTableViewTest.Fake fake;
+                try {
+                    fake = new VeTableViewTest.Fake();
+                } catch (com.rusefi.ini.reader.IniParsingException e) {
+                    throw new AssertionError(e);
+                }
+                VeTableViewTest.Clock clock = new VeTableViewTest.Clock();
+                VeTableView view = rear(fake, clock);
+                VeCellGrid grid = view.grids.get(REAR);
+                view.refresh();
+                VeTableCells.Table cells = view.cells().tables[REAR];
+                Dimension size = new Dimension(2 * grid.minColumn, 2 * grid.minRow);
+                cells.sinceStart = true;
+                int limited = 1 << VeTableCells.Mark.LIMITED.ordinal();
+                int locked = 1 << VeTableCells.Mark.LOCKED.ordinal();
+                for (int shape : new int[]{0, limited, locked, -1}) {
+                    // By rank: 8 just written, 4 done, 2 changed since Start, 1 touched.
+                    BufferedImage[] alone = new BufferedImage[9];
+                    for (int one = 0; one < alone.length; one++) {
+                        if (Integer.bitCount(one) > 1) {
+                            continue;
+                        }
+                        alone[one] = marked(grid, cells, clock, shape, one, size);
+                        for (int other = 0; other < one; other++) {
+                            assertTrue(alone[other] == null || differs(alone[one], alone[other]), "marks " + one
+                                + " and " + other + ", shape " + shape);
+                        }
+                        assertTrue(shape == 0 || differs(alone[one], marked(grid, cells, clock, 0, one, size)),
+                            "the shape stays with " + one);
+                    }
+                    for (int all = 0; all < 16; all++) {
+                        BufferedImage painted = marked(grid, cells, clock, shape, all, size);
+                        assertSamePixels(alone[Integer.highestOneBit(all)], painted, (dark ? "dark" : "light")
+                            + " marks " + all + ", shape " + shape);
+                    }
+                }
+            });
+        }
+    }
+
+    /** Cell 0/4 with these marks: 8 just written, 4 done, 2 changed since Start, 1 touched; shape -1 the data circle. */
+    private static BufferedImage marked(VeCellGrid grid, VeTableCells.Table cells, VeTableViewTest.Clock clock, int shape,
+                                        int marks, Dimension size) {
+        cells.fill[0][4] = shape == -1 ? 0.5 : 0;
+        cells.builds[0][4] = shape == -1;
+        cells.marks[0][4] = Math.max(0, shape) | ((marks & 4) == 0 ? 0 : 1 << VeTableCells.Mark.DONE.ordinal())
+            | ((marks & 1) == 0 ? 0 : 1 << VeTableCells.Mark.TOUCHED.ordinal());
+        cells.change[0][4] = (marks & 2) == 0 ? 0 : 5;
+        cells.writtenAt[0][4] = (marks & 8) == 0 ? Long.MIN_VALUE : clock.now;
+        return paintCell(grid, 0, 4, size);
+    }
+
+    private static boolean differs(BufferedImage a, BufferedImage b) {
+        for (int y = 0; y < a.getHeight(); y++) {
+            for (int x = 0; x < a.getWidth(); x++) {
+                if (a.getRGB(x, y) != b.getRGB(x, y)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void assertSamePixels(BufferedImage expected, BufferedImage actual, String what) {
+        for (int y = 0; y < expected.getHeight(); y++) {
+            for (int x = 0; x < expected.getWidth(); x++) {
+                assertEquals(expected.getRGB(x, y), actual.getRGB(x, y), what + ": pixel " + x + "," + y);
+            }
+        }
+    }
+
+    /** Pixels near this colour. */
+    private static int count(BufferedImage cell, Color colour) {
+        int count = 0;
+        for (int y = 0; y < cell.getHeight(); y++) {
+            for (int x = 0; x < cell.getWidth(); x++) {
+                count += near(new Color(cell.getRGB(x, y)), colour) ? 1 : 0;
+            }
+        }
+        return count;
     }
 
     /** The share of the pixels of this line at a cell's top, its corners left out, that are near this colour. */
@@ -384,7 +472,7 @@ class VeCellGridLookTest {
     }
 
     /** One cell as the table paints it, at this size. */
-    private static BufferedImage paintCell(VeCellGrid grid, int row, int col, Dimension size) {
+    static BufferedImage paintCell(VeCellGrid grid, int row, int col, Dimension size) {
         JTable table = grid.table;
         int shown = table.getRowCount() - 1 - row;
         Component cell = table.prepareRenderer(table.getCellRenderer(shown, col + 1), shown, col + 1);
@@ -404,7 +492,7 @@ class VeCellGridLookTest {
         view.refresh();
     }
 
-    private static boolean same(BufferedImage a, BufferedImage b) {
+    static boolean same(BufferedImage a, BufferedImage b) {
         for (int y = 0; y < a.getHeight(); y++) {
             for (int x = 0; x < a.getWidth(); x++) {
                 if (a.getRGB(x, y) != b.getRGB(x, y)) {
@@ -422,7 +510,7 @@ class VeCellGridLookTest {
     }
 
     /** Pixels of the image that are not exactly this colour. */
-    private static int others(BufferedImage image, Color colour) {
+    static int others(BufferedImage image, Color colour) {
         int count = 0;
         for (int y = 0; y < image.getHeight(); y++) {
             for (int x = 0; x < image.getWidth(); x++) {
@@ -448,8 +536,9 @@ class VeCellGridLookTest {
                 }
                 fake.feed(2000, 50, 1.1);
                 fake.feed(3000, 70, 1.0);
-                for (int i = 0; i < 2; i++) {
-                    assertTrue(fake.tunes.get(REAR).sample(frame(METRIC, 5000, 30, 1.0, 1.0), true));
+                // 3 of the 10 readings a cell that far off needs: enough to be listed, too few for a number.
+                for (int i = 0; i < 3; i++) {
+                    assertTrue(fake.tunes.get(REAR).sample(frame(METRIC, 5000, 30, 1.04, 1.04), true));
                 }
                 fake.tunes.get(REAR).setLocked(3, 4, true);
                 VeTableView view = rear(fake, new VeTableViewTest.Clock());
@@ -564,6 +653,10 @@ class VeCellGridLookTest {
             VeTableViewTest.Clock clock = new VeTableViewTest.Clock();
             // On target next to cell 1/1: cell 1/2 has a number, 0.0, and no data of its own.
             fake.feed(2400, 58, 1.0);
+            // A little more, so that it has a quarter of the data it needs.
+            for (int i = 0; i < 3; i++) {
+                assertTrue(fake.tunes.get(REAR).sample(frame(METRIC, 2400, 58, 1.0, 1.0), true));
+            }
             VeTableView view = rear(fake, clock);
             view.refresh();
             VeCellGrid grid = view.grids.get(REAR);
@@ -576,7 +669,7 @@ class VeCellGridLookTest {
             view(view, VeTableCells.View.TODO);
             assertEquals(0, others(paintCell(grid, 1, 2, size), grid.cellColour(1, 2)), "no circle, no new mark");
 
-            // Changed since Start, on a cell with a number and on a blank one.
+            // Changed since Start: a cell with a number and one without data. A blank cell that did not change: 3/3.
             cells.sinceStart = true;
             cells.change[1][2] = 5;
             cells.change[3][4] = 5;
@@ -585,18 +678,26 @@ class VeCellGridLookTest {
                 cells.sinceStart = true;
                 cells.change[1][2] = 5;
                 cells.change[3][4] = 5;
-                double dots = edgeProfile(paintCell(grid, 1, 2, size), grid.cellColour(1, 2), size)[0];
-                assertTrue(dots > 0.3 && dots < 0.7, shown + ": dots " + dots);
-                assertEquals(0, edgeProfile(paintCell(grid, 3, 4, size), grid.cellColour(3, 4), size)[0], 0,
-                    shown + ": none on a blank cell");
-                cells.writtenAt[1][2] = clock.now;
-                cells.writtenAt[3][4] = clock.now;
-                double frame = edgeProfile(paintCell(grid, 1, 2, size), grid.cellColour(1, 2), size)[0];
-                assertTrue(frame > 0.9, shown + ": the frame of a write " + frame);
-                assertEquals(0, edgeProfile(paintCell(grid, 3, 4, size), grid.cellColour(3, 4), size)[0], 0,
-                    shown + ": none on a blank cell");
-                cells.writtenAt[1][2] = Long.MIN_VALUE;
-                cells.writtenAt[3][4] = Long.MIN_VALUE;
+                assertEquals("", cells.text(VeTableCells.View.ERROR, 3, 4));
+                assertEquals(VeCellNeed.Look.NO_DATA, cells.need[3][4].look);
+                for (int[] cell : new int[][]{{1, 2}, {3, 4}}) {
+                    double dots = edgeProfile(paintCell(grid, cell[0], cell[1], size), grid.cellColour(cell[0], cell[1]),
+                        size)[0];
+                    assertTrue(dots > 0.3 && dots < 0.7, shown + ", " + cell[0] + "/" + cell[1] + ": dots " + dots);
+                }
+                for (int[] cell : new int[][]{{1, 2}, {3, 4}, {3, 3}}) {
+                    cells.writtenAt[cell[0]][cell[1]] = clock.now;
+                }
+                for (int[] cell : new int[][]{{1, 2}, {3, 4}}) {
+                    double frame = edgeProfile(paintCell(grid, cell[0], cell[1], size), grid.cellColour(cell[0], cell[1]),
+                        size)[0];
+                    assertTrue(frame > 0.9, shown + ", " + cell[0] + "/" + cell[1] + ": the frame of a write " + frame);
+                }
+                assertEquals(0, edgeProfile(paintCell(grid, 3, 3, size), grid.cellColour(3, 3), size)[0], 0,
+                    shown + ": none on a blank cell that did not change");
+                for (int[] cell : new int[][]{{1, 2}, {3, 4}, {3, 3}}) {
+                    cells.writtenAt[cell[0]][cell[1]] = Long.MIN_VALUE;
+                }
                 cells.change[1][2] = 0;
                 cells.change[3][4] = 0;
                 int marks = cells.marks[1][2];
@@ -607,6 +708,87 @@ class VeCellGridLookTest {
                 assertTrue(near(corner, CalibrationColorPalette.foreground(grid.cellColour(1, 2))), shown + " " + corner);
                 cells.marks[1][2] = marks;
             }
+        });
+    }
+
+    /**
+     * [tag:ve_one_mark] A cell the tab changed shows no corner, so it always shows its frame, the one of the write and
+     * then dots: also while its readings since give no number yet, and once an edit next door cleared them. A blank cell
+     * that did not change stays plain. The screen reader says the same, without a comma in front of nothing.
+     */
+    @Test
+    void aChangedCellWithoutANumberShowsThatItChanged() throws Exception {
+        onEdt(() -> {
+            VeTableViewTest.Fake fake = new VeTableViewTest.Fake();
+            VeTableViewTest.Clock clock = new VeTableViewTest.Clock();
+            fake.live = true;
+            fake.sinceStart = new double[2][4][5];
+            fake.sinceStart[REAR][1][1] = 5;
+            // No data at all: cleared by an edit next door.
+            fake.sinceStart[REAR][2][3] = 5;
+            VeAutotune tune = fake.tunes.get(REAR);
+            assertTrue(tune.sample(frame(METRIC, 2000, 50, 1.0, 1.0), true), () -> "rejected: " + tune.reason);
+            VeTableView view = rear(fake, clock);
+            view(view, VeTableCells.View.TODO);
+            VeCellGrid grid = view.grids.get(REAR);
+            VeTableCells.Table cells = view.cells().tables[REAR];
+            Dimension size = new Dimension(2 * grid.minColumn, 2 * grid.minRow);
+            assertEquals(VeCellNeed.Look.RIDE_MORE, cells.need[1][1].look);
+            assertEquals("", cells.text(VeTableCells.View.ERROR, 1, 1));
+            assertEquals(VeCellNeed.Look.NO_DATA, cells.need[3][4].look);
+            assertEquals("", cells.text(VeTableCells.View.ERROR, 2, 3));
+            for (VeTableCells.View shown : new VeTableCells.View[]{VeTableCells.View.TODO, VeTableCells.View.ERROR}) {
+                view(view, shown);
+                for (int[] cell : new int[][]{{1, 1}, {2, 3}}) {
+                    String at = shown + ", " + cell[0] + "/" + cell[1] + ": ";
+                    double dots = edgeProfile(paintCell(grid, cell[0], cell[1], size), grid.cellColour(cell[0], cell[1]),
+                        size)[0];
+                    assertTrue(dots > 0.3 && dots < 0.7, at + "dots " + dots);
+                    String look = cells.need[cell[0]][cell[1]].look.label;
+                    assertEquals(shown == VeTableCells.View.TODO ? look + ", Changed" : "Changed",
+                        name(grid, cell[0], cell[1]), at);
+                    cells.writtenAt[cell[0]][cell[1]] = clock.now;
+                    double frame = edgeProfile(paintCell(grid, cell[0], cell[1], size), grid.cellColour(cell[0], cell[1]),
+                        size)[0];
+                    assertTrue(frame > 0.9, at + "the frame of a write " + frame);
+                    cells.writtenAt[cell[0]][cell[1]] = Long.MIN_VALUE;
+                }
+                cells.writtenAt[3][4] = clock.now;
+                assertEquals(0, edgeProfile(paintCell(grid, 3, 4, size), grid.cellColour(3, 4), size)[0], 0,
+                    shown + ": none on a blank cell");
+                cells.writtenAt[3][4] = Long.MIN_VALUE;
+            }
+        });
+    }
+
+    /** What a screen reader calls the cell. */
+    static String name(VeCellGrid grid, int row, int col) {
+        int shownRow = grid.table.getRowCount() - 1 - row;
+        return grid.table.prepareRenderer(grid.table.getCellRenderer(shownRow, col + 1), shownRow, col + 1)
+            .getAccessibleContext().getAccessibleName();
+    }
+
+    /** [tag:ve_one_mark] An outline is cut at the top right corner only where the badge or the touched corner shows. */
+    @Test
+    void anOutlineIsCutOnlyAtACornerThatShows() throws Exception {
+        onEdt(() -> {
+            VeTableView view = rear(new VeTableViewTest.Fake(), new VeTableViewTest.Clock());
+            view.refresh();
+            VeCellGrid grid = view.grids.get(REAR);
+            VeTableCells.Table cells = view.cells().tables[REAR];
+            int width = 2 * grid.minColumn;
+            int height = 2 * grid.minRow;
+            VeCellMarks.Ink ink = grid.inkForUnitTest(3, 5, width, height);
+            boolean[] cut = new boolean[4];
+            for (int i = 0; i < cut.length; i++) {
+                cells.marks[0][4] = i == 0 ? 0 : i == 3 ? BADGE | TOUCHED : TOUCHED;
+                cells.sinceStart = true;
+                cells.change[0][4] = i == 2 ? 5 : 0;
+                java.awt.geom.Area area = new java.awt.geom.Area(new Rectangle(width, height));
+                VeCellMarks.cutOut(area, cells, 0, 4, width, height, ink, grid.unit());
+                cut[i] = !area.contains(width - 2, 1);
+            }
+            assertEquals("[false, true, false, true]", java.util.Arrays.toString(cut), "none, touched, changed, done");
         });
     }
 
@@ -730,7 +912,7 @@ class VeCellGridLookTest {
             view.refresh();
             JLabel label = view.legend.get(VeTableCells.Mark.DONE);
             assertTrue(label.isVisible());
-            assertTrue(label.getText().startsWith("Done "), label.getText());
+            assertEquals("Done", label.getText(), "the cockpit has the number");
             Icon icon = label.getIcon();
             BufferedImage image = new BufferedImage(icon.getIconWidth(), icon.getIconHeight(),
                 BufferedImage.TYPE_INT_ARGB);
@@ -850,17 +1032,18 @@ class VeCellGridLookTest {
                     Color background = grid.cellColour(1, 2);
                     for (VeTableCells.Mark mark : VeTableCells.Mark.values()) {
                         for (boolean leaner : new boolean[]{false, true}) {
-                            // The mark alone, then with the done badge, changed and just written all at once.
-                            for (boolean all : new boolean[]{false, true}) {
+                            // The mark alone, then on a done cell that changed, then just written as well.
+                            for (int with = 0; with < 3; with++) {
+                                boolean all = with > 0;
                                 cells.marks[1][2] = (mark == VeTableCells.Mark.WRITTEN ? 0 : 1 << mark.ordinal())
                                     | (all ? 1 << VeTableCells.Mark.DONE.ordinal() : 0);
                                 cells.leaner[1][2] = leaner;
                                 cells.sinceStart = all;
-                                cells.writtenAt[1][2] = mark == VeTableCells.Mark.WRITTEN || all ? clock.now
+                                cells.writtenAt[1][2] = mark == VeTableCells.Mark.WRITTEN || with == 2 ? clock.now
                                     : Long.MIN_VALUE;
                                 BufferedImage marked = paintCell(grid, 1, 2, size);
                                 assertClear(plain, marked, background, at + " " + mark + (leaner ? " leaner" : "")
-                                    + (all ? " with all" : ""));
+                                    + " with " + with);
                             }
                         }
                     }
@@ -1154,7 +1337,7 @@ class VeCellGridLookTest {
         layout(rig.pane);
         VeAutotune tune = rig.pane.tunesForUnitTest().get(REAR);
         // Rows and columns as stored, 250 rpm and 5 kPa apart; the last number is how many readings the cell has.
-        double[][] cells = {{2, 2, 1.0, 0}, {2, 4, 1.336, 0}, {2, 6, 1.6, 0}, {4, 2, 0.9, 0}, {4, 4, 1.0, 2},
+        double[][] cells = {{2, 2, 1.0, 0}, {2, 4, 1.336, 0}, {2, 6, 1.6, 0}, {4, 2, 0.9, 0}, {4, 4, 1.04, 3},
             {4, 6, 1.336, 0}, {6, 2, 1.336, 0}};
         for (double[] c : cells) {
             int readings = c[3] == 0 ? VeAutotuneTestModel.FULL_FRAMES : (int) c[3];
@@ -1465,7 +1648,7 @@ class VeCellGridLookTest {
     }
 
     @Test
-    void theLegendCountsTheChangedCellsAndTheDataViewDrawsNoEmptyFrame() throws Exception {
+    void theLegendNamesTheChangedCellsAndTheDataViewDrawsNoEmptyFrame() throws Exception {
         onEdt(() -> {
             VeTableViewTest.Fake fake = new VeTableViewTest.Fake();
             VeTableView view = rear(fake, new VeTableViewTest.Clock());
@@ -1481,7 +1664,8 @@ class VeCellGridLookTest {
             view.cells().invalidate();
             view.refresh();
             assertTrue(view.changedLegend.isVisible());
-            assertEquals(VeTableView.CHANGED + " 2", view.changedLegend.getText());
+            assertEquals(VeTableView.CHANGED, view.changedLegend.getText());
+            assertEquals("Rear · 2", view.cylinders[REAR].getText(), "the number shows once, on the button");
             assertSame(view.changedLegend, view.legendPanel.getComponent(
                 java.util.Arrays.asList(view.legendPanel.getComponents()).indexOf(
                     view.legend.get(VeTableCells.Mark.WRITTEN)) - 1), "beside Just written");

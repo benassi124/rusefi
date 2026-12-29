@@ -11,7 +11,9 @@ import java.awt.geom.GeneralPath;
 
 /**
  * The shapes of {@link VeTableCells.Mark}: each mark has its own shape and place, so a cell reads without colour, in a
- * printout too. A cell has one status, so it carries at most one shape, plus the done badge and the frames of a change.
+ * printout too. A cell has one status, so it carries at most one shape.
+ * [tag:ve_one_mark] And of just written, done, changed since Start and touched it shows one, the first that holds in that
+ * order: while the frame of a write fades, the done frame and its badge wait for its end.
  * Nothing ever covers the value: the frames stay within {@link #edge} of the cell's sides, where the value never goes,
  * and the shape and the badge take only the room the value leaves (the table keeps a band above the digits for them,
  * {@link #band}). All sizes follow the table's unit: the console's scale, or its font at 150 %.
@@ -20,8 +22,8 @@ import java.awt.geom.GeneralPath;
  * cell's text colour, so it reads at a glance on any cell colour; and a frame inside the cell in the same colour.
  * No other mark uses that corner but touched.</li>
  * <li>touched ([tag:ve_cell_marks]): the same corner as a hollow triangle, its outline in the cell's text colour: VE
- * Autotune wrote the cell and it still holds that value. Shape alone tells it from done, in grey too; on a cell
- * that is both, the done badge shows.</li>
+ * Autotune wrote the cell before the session shown and it still holds that value. Shape alone tells it from done, in
+ * grey too.</li>
  * <li>limited: a triangle in the top left corner pointing the way the cell wants to go, up for more fuel</li>
  * <li>session limit: the same triangle against a bar</li>
  * <li>held: two bars</li>
@@ -32,8 +34,6 @@ import java.awt.geom.GeneralPath;
  * would be, empty while it has less than a quarter of the data the change needs, that fills clockwise from twelve
  * o'clock with that share, full when it is due</li>
  * </ul>
- * The frames of a change go over the done frame: a done cell that changed shows the dots on it, one just written the
- * solid frame, fading back to the done colour.
  * Shapes other than the badge are drawn in the cell's text colour, which contrasts with any cell colour.
  */
 final class VeCellMarks {
@@ -159,8 +159,9 @@ final class VeCellMarks {
     }
 
     /**
-     * Paints the cell's marks into a cell of this size at 0, 0, all inside it and clear of the value: the frames of a
-     * change, the done badge in the top right corner, the status shape in the top left one.
+     * Paints the cell's marks into a cell of this size at 0, 0, all inside it and clear of the value: the first that
+     * holds of the frame of a write, the done frame with its badge in the top right corner, the dots of a change and the
+     * touched corner ([tag:ve_one_mark]), and the status shape in the top left corner.
      * @param changed the cell's fuel changed since Start
      * @param written how strongly a fresh write still shows, 1 right after it, 0 once faded
      * @param unit the table's unit: lines and the smallest sizes follow it
@@ -178,24 +179,19 @@ final class VeCellMarks {
         Shape clip = g.getClip();
         // Every mark stays inside its own cell.
         g.clipRect(0, 0, width, height);
-        boolean done = table.has(row, col, VeTableCells.Mark.DONE);
-        boolean touched = !done && table.has(row, col, VeTableCells.Mark.TOUCHED);
-        if (done) {
-            // A done cell is framed in the badge's colour, so finished cells stand out from across the room. The
-            // frames of a change go over it, so a done cell still shows that it changed or was just written.
-            g.setColor(done());
-            frame(g, 0, px(unit, DONE_LINE), width, height);
-        }
-        if (changed) {
-            // Dotted, so it differs from the solid frame of a write by its pattern, also in grey or in print. Over a
-            // done frame at full strength, so the dots stand off its colour.
-            g.setColor(faded(text, done ? 255 : HALF));
-            dotted(g, px(unit, CHANGED_LINE), width, height);
-        }
+        boolean done = written <= 0 && table.has(row, col, VeTableCells.Mark.DONE);
+        boolean touched = written <= 0 && table.corner(row, col);
         if (written > 0) {
-            // Over the dots and the done frame: fresh, it hides them; fading, it gives them back.
             g.setColor(faded(text, (int) Math.round(255 * written)));
             frame(g, 0, px(unit, WRITTEN_LINE), width, height);
+        } else if (done) {
+            // A done cell is framed in the badge's colour, so finished cells stand out from across the room.
+            g.setColor(done());
+            frame(g, 0, px(unit, DONE_LINE), width, height);
+        } else if (changed) {
+            // Dotted, so it differs from the solid frame of a write by its pattern, also in grey or in print.
+            g.setColor(faded(text, HALF));
+            dotted(g, px(unit, CHANGED_LINE), width, height);
         }
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         int badge = done || touched ? badge(width, height, ink, unit) : 0;
@@ -248,7 +244,7 @@ final class VeCellMarks {
     static void cutOut(Area area, VeTableCells.Table table, int row, int col, int width, int height, Ink ink,
                        float unit) {
         int marks = table.marks[row][col];
-        if ((marks & CORNER_MARKS) != 0) {
+        if (table.has(row, col, VeTableCells.Mark.DONE) || table.corner(row, col)) {
             int badge = badge(width, height, ink, unit);
             if (badge >= px(unit, LEAST_PAINTED)) {
                 area.subtract(new Area(new Rectangle(width - badge, 0, badge, badge)));
@@ -361,7 +357,7 @@ final class VeCellMarks {
         g.setStroke(stroke);
     }
 
-    /** The changed frame's strength on a cell that is not done. */
+    /** The strength of the changed frame and of the hatch. */
     static final int HALF = 150;
     /** Black and white, the cells' text colours, at every strength: made once, painting allocates none. */
     private static final Color[][] FADED = new Color[2][256];

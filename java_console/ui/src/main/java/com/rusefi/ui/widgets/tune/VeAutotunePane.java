@@ -84,13 +84,16 @@ public final class VeAutotunePane extends JPanel {
     final VeStatusStrip statusStrip = new VeStatusStrip();
     /** RPM and load, the cylinder cards, the cell target box and the cell counts: right of the table or above it. */
     final VeCockpit cockpit = new VeCockpit(statusStrip);
-    /** Cells changed, done and waiting, and whether the VE still needs a Burn. */
+    /** The cells' counts of the cylinders the cockpit does not count, and whether the VE still needs a Burn. */
     final JLabel sessionLine = new JLabel(" ");
+    /** What {@link #sessionArea} shows of {@link #liveState} and {@link #sessionLine}, set in one step. */
+    private final JLabel sessionShown = new JLabel();
     /**
-     * Below the table: live tuning's own state (the session's result first), the session line on a line of its own
-     * (the cells' state), then the other messages, one line kept free for each.
+     * Below the table, each on a line of its own: while live tuning runs the counts of the cylinder the cockpit does not
+     * count, then live tuning's own state; else its state (the session's result) first and the counts second
+     * ({@link #showSessionArea}).
      */
-    final VeMessageArea sessionArea = new VeMessageArea(1, liveState, sessionLine);
+    final VeMessageArea sessionArea = new VeMessageArea(1, sessionShown);
     /** [tag:ve_burn] The console's own Burn, from this tab. */
     final JButton burn = new JButton(TuningToolbarWidget.BURN);
     /** [tag:ve_burn] What is not burned yet, or {@link #BURNED}. */
@@ -104,12 +107,22 @@ public final class VeAutotunePane extends JPanel {
     final JPanel body = new JPanel(new Body());
     /** The buttons above everything. */
     private JComponent actionsRow;
-    /** Done, changing and collecting cells per table, from the last count of the session line; null without tables. */
+    /**
+     * Done, changing and collecting cells per table by the proposals alone ({@link Preview#proposal}), from the last
+     * count of the session line, for tests, the recorded runs among them; the screen shows {@link #lookCounts}. Null
+     * without tables.
+     */
     @Nullable
     private int[][] cellCounts;
-    /** [tag:ve_cell_need] Cells with no data yet per table, counted and null with {@link #cellCounts}. */
+    /**
+     * [tag:ve_cell_need] The counts shown: cells per table and {@link VeCellNeed.Look}, by its ordinal; counted and null
+     * with {@link #cellCounts}.
+     */
     @Nullable
-    private int[] noDataCounts;
+    private int[][] lookCounts;
+    /** [tag:ve_joint_table] Of the same cells, each once for both tables; null where the tune has no joint table. */
+    @Nullable
+    private int[] jointCounts;
     final VeSettingsSection settingsSection;
     final VeIntroCard introCard;
     /** [tag:ve_result_card] Above the table after Stop, where the checklist stands; it waits while that one shows. */
@@ -156,6 +169,8 @@ public final class VeAutotunePane extends JPanel {
     private List<Object> sessionShownFor;
     @Nullable
     private VeDetailsWindow detailsWindow;
+    /** A test without a screen counts the presses instead. */
+    Runnable openDetails = this::showDetails;
     /** [tag:ve_start_at_once] The full text on what Start does, opened from the card. */
     @Nullable
     private VeDetailsWindow whatStartDoesWindow;
@@ -225,6 +240,60 @@ public final class VeAutotunePane extends JPanel {
     private int restartsRead;
     /** When the last live trim read went out; NaN before any. */
     private double liveTrimAskedAt = Double.NaN;
+    /**
+     * [tag:ve_locked_fit] The time of the first frame after the newest read of the trims, on the frames' clock; NaN until
+     * it comes.
+     */
+    private double trimsReadAt = Double.NaN;
+    /**
+     * [tag:ve_locked_fit] After a trim read, readings of a cell, or outside live tuning a running engine, over this long
+     * may have changed the trim the ECU learns there: twice as long as the time between two reads, so that one of them
+     * may be put off.
+     */
+    private static final double LEARNED_ON_SECONDS = 2 * LIVE_TRIM_SECONDS;
+    /**
+     * [tag:ve_locked_fit] For how many seconds in all the engine ran, or may have run between two frames far apart,
+     * less the time a live session is known to have kept the ECU's suspend ([tag:ve_keep_armed]): a trim read says what
+     * the ECU has until this went on by {@link #LEARNED_ON_SECONDS}.
+     */
+    private double engineRan;
+    /** When an engine run without live data was last counted, on {@link #liveClock}; NaN while live data counts it. */
+    private double ranUnseenAt = Double.NaN;
+    /** When the newest frame was counted, on {@link #liveClock}: a hidden tab takes none while the engine runs on. */
+    private double ranSeenAt = Double.NaN;
+    /**
+     * [tag:ve_keep_armed] Until when the ECU suspends, as known at the newest count of {@link #engineRan}; NaN for not.
+     */
+    private double suspendedUntil = Double.NaN;
+    /** {@link #engineRan} at the newest read of {@link #trims}. */
+    private double trimsReadAtRun;
+    /**
+     * [tag:ve_locked_fit] A read of the ECU's learned trims for the lines of locked cells ({@link #readLockedTrims}),
+     * newer than {@link #trims}; null when there is none. After Stop what the views show of the session's other cells
+     * goes by it too ({@link #newerTrims}, [tag:ve_after_stop]); nothing that learns, writes, plans or moves does.
+     */
+    @Nullable
+    private LockedTrims lockedTrims;
+    /** When the newest of these reads was asked for, on {@link #liveClock}. */
+    private double lockedTrimsAskedAt = Double.NEGATIVE_INFINITY;
+    /** Counts these reads, so that only the newest answer counts, and none that an own read of the pane overtook. */
+    private int lockedTrimsAsk;
+
+    /** What {@link #readLockedTrims} read, and from which run of the ECU. */
+    private static final class LockedTrims {
+        final double[][][] read;
+        final Object connection;
+        final int restarts;
+        /** {@link #engineRan} when it was asked for. */
+        final double atRun;
+
+        LockedTrims(double[][][] read, Object connection, int restarts, double atRun) {
+            this.read = read;
+            this.connection = connection;
+            this.restarts = restarts;
+            this.atRun = atRun;
+        }
+    }
     /** Counts live trim reads, so that only the newest answer counts. */
     private int liveTrimAsk;
     /**
@@ -242,6 +311,11 @@ public final class VeAutotunePane extends JPanel {
      * VE the session wrote last comes back after that, it is one more edit and no write of the session's.
      */
     private boolean editedAfterStop;
+    /**
+     * Restore starting VE was sent for tables read again since Start: they take the next change of the VE as an edit,
+     * and it is Restore's where it brings that VE.
+     */
+    private boolean restoreComes;
     /** ltftLoadError when live tuning began; NaN when unknown. */
     private double startLoadError = Double.NaN;
     /** What each connection proved about the load of the ECU's stored trims ([tag:ve_trim_load]). */
@@ -342,7 +416,7 @@ public final class VeAutotunePane extends JPanel {
      * is the reviewed tune Tuning adopted, also where the review's end came before that refresh.
      */
     private boolean reviewSeen;
-    /** The same whether live tuning runs or not. */
+    /** [tag:ve_locked_fit] The same whether live tuning runs or not. */
     private boolean loadSeen;
     /** The VE from before Start moved the learned trims, and those trims; null when Start moved none. */
     @Nullable
@@ -502,6 +576,7 @@ public final class VeAutotunePane extends JPanel {
             showIntro();
         });
         introCard.whatStartDoes.addActionListener(e -> showWhatStartDoes());
+        introCard.foldChanged = this::nameHowItWorks;
         resultCard = new VeResultCard(this::closeResult, this::showResultCells);
         resultCard.setVisible(false);
         // [tag:ve_readout_smoothing] Display only: it acts at once, also while live tuning writes, and starts fresh.
@@ -525,7 +600,6 @@ public final class VeAutotunePane extends JPanel {
             }
             showStatus();
         });
-        sessionArea.setOwnLine(sessionLine);
         // [tag:ve_fixed_status_height] Live tuning's state and the cells' state: the lines a running session needs
         // are kept from the start, and no line that goes moves the table. What moves it at Stop is the result card, which
         // opens above it ([tag:ve_result_card]).
@@ -556,12 +630,15 @@ public final class VeAutotunePane extends JPanel {
         body.add(messages);
         add(body, BorderLayout.CENTER);
         add(settingsSection, BorderLayout.SOUTH);
-        // The target box and the counts follow the table shown and its view at once, also without new data.
-        for (AbstractButton button : tableView.cylinders) {
-            button.addActionListener(e -> SwingUtilities.invokeLater(this::showCockpit));
-        }
-        for (AbstractButton button : tableView.views.values()) {
-            button.addActionListener(e -> SwingUtilities.invokeLater(this::showCockpit));
+        // The target box, the counts and the session line follow the tables shown and their view at once, also without
+        // new data: a view may show other tables ([tag:ve_joint_table]).
+        List<AbstractButton> choices = new ArrayList<>(Arrays.asList(tableView.cylinders));
+        choices.addAll(tableView.views.values());
+        for (AbstractButton button : choices) {
+            button.addActionListener(e -> SwingUtilities.invokeLater(() -> {
+                showSession(false);
+                showCockpit();
+            }));
         }
         restore.setEnabled(false);
         showLimitsLine();
@@ -580,6 +657,7 @@ public final class VeAutotunePane extends JPanel {
             updateApply();
         });
         start.addActionListener(e -> {
+            takeTypedFilters();
             if (startReading()) {
                 return;
             }
@@ -596,6 +674,7 @@ public final class VeAutotunePane extends JPanel {
             }
         });
         preview.addActionListener(e -> {
+            takeTypedFilters();
             if (startReading()) {
                 // [tag:ve_start_at_once] The last press wins, and this one asks for no writing.
                 dropStartRead();
@@ -608,24 +687,29 @@ public final class VeAutotunePane extends JPanel {
             }
         });
         restore.addActionListener(e -> {
+            takeTypedFilters();
             actionStarted(false);
             restoreStart();
         });
         context.addTuneBurnTakenListener(this::onBurned);
         burn.addActionListener(e -> {
+            takeTypedFilters();
             if (!burning() && !tuneUnread()) {
                 burnTune();
             }
         });
         reset.addActionListener(e -> {
+            takeTypedFilters();
             actionStarted(true);
             resetData();
         });
         apply.addActionListener(e -> {
+            takeTypedFilters();
             actionStarted(false);
             applyChanges();
         });
         moveTrims.addActionListener(e -> {
+            takeTypedFilters();
             actionStarted(false);
             moveTrimsPressed();
         });
@@ -633,9 +717,15 @@ public final class VeAutotunePane extends JPanel {
             actionStarted(false);
             setLiveNote(marksClearedText(cells));
         };
-        details.addActionListener(e -> showDetails());
+        details.addActionListener(e -> {
+            takeTypedFilters();
+            openDetails.run();
+        });
         howItWorks.addActionListener(e -> {
-            introWanted = !introCard.isVisible();
+            takeTypedFilters();
+            // [tag:ve_checklist_fold] The folded card says nothing of how it works: it opens instead of going away.
+            introWanted = !introCard.isVisible() || introCard.isFolded();
+            introCard.open(true);
             showIntro();
         });
         updateButtons();
@@ -660,6 +750,8 @@ public final class VeAutotunePane extends JPanel {
         hidden = !showing;
         if (showing) {
             engineWatch.start();
+            // Before anything is said of a cell: also where no frame comes, without a link or with an edit to write.
+            countUnseenRun();
             refresh();
             timer.start();
         } else {
@@ -832,6 +924,13 @@ public final class VeAutotunePane extends JPanel {
             + "corrected and shows as done. Open Settings to change these limits or the band."));
     }
 
+    /** [tag:ve_space_key] A click takes the keyboard from no field: a filter's limit still being typed counts here. */
+    private void takeTypedFilters() {
+        for (VeFilterRow check : checks) {
+            check.takeTyped();
+        }
+    }
+
     /** The actions: one primary button, the others quieter, in two groups; How it works and Details at the right. */
     private JComponent actions() {
         start.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE_CLASS, "primary");
@@ -861,6 +960,17 @@ public final class VeAutotunePane extends JPanel {
             // Disabled ones read as disabled also on the dark theme ([style]Button.veAction there).
             quiet.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE_CLASS, "veAction");
         }
+        // [tag:ve_space_key] A tap on the space bar must not stop or start live tuning, nor write, burn or discard. A
+        // click leaves the keyboard where it was, but it reaches these buttons in other ways too: Alt with the letter,
+        // the tab opened from one that had it, a dialog or a card that closes, a button or field that goes off. So the
+        // space bar does nothing at them; Alt with the letter, Tab with Enter and a screen reader's press stay.
+        for (AbstractButton acting : new AbstractButton[]{start, preview, apply, burn, restore, reset, moveTrims}) {
+            acting.getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0), "none");
+            acting.getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, true), "none");
+            acting.setRequestFocusEnabled(false);
+        }
+        howItWorks.setRequestFocusEnabled(false);
+        details.setRequestFocusEnabled(false);
         int gap = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP);
         JPanel actions = new JPanel(new BorderLayout(gap, 0));
         // Wraps, so that a button the row has no room for (Move trims at 150 % on 1280 x 720) goes to a second line
@@ -948,9 +1058,7 @@ public final class VeAutotunePane extends JPanel {
             // Close under the table, and close under the strip: on a low screen every row of the table counts.
             int small = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.SMALL);
             int above = Math.max(0, height - messagesHeight - small);
-            if (tableView.readableWidth() > 0) {
-                tableWidth = tableView.readableWidth();
-            }
+            readTableWidth();
             // The column gives the table the room it needs, down to its narrowest.
             cockpit.setRoom(width - gap - tableWidth);
             cockpit.setStripRoom(width);
@@ -1025,6 +1133,49 @@ public final class VeAutotunePane extends JPanel {
             tableView.setBounds(0, y, left, Math.max(0, above - y));
         }
 
+        /**
+         * [tag:ve_grown_column] Whether the table keeps beside a column this wide what it has beside the usual one:
+         * every column of cells whole, both cylinders side by side, and both one above the other. Those hang on single
+         * lines of text only in a pane just high enough for them ({@link #stackedFrom}): elsewhere no line counts.
+         * @param width  the body's
+         * @param height the pane's
+         */
+        private boolean keepsTables(int width, int height, int column) {
+            readTableWidth();
+            int beside = width - com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP);
+            int usual = beside - VeCockpit.widest(0);
+            int left = beside - column;
+            int both = tableView.sideBySideWidth();
+            if (left < tableWidth || usual >= both && left < both) {
+                return false;
+            }
+            return both == 0 || left >= both || height < stackedFrom(usual, false) || height >= stackedFrom(left, true);
+        }
+
+        /**
+         * The pane height from which two tables stand one above the other beside the column, this wide: with the fewest
+         * lines of text around them, or with the most, whatever they say now. The legend takes a line of its own where
+         * it does not fit beside the choices, the session's result a third one where it is long for the width, and a
+         * message one more. The actions and the folded Settings have one line each.
+         */
+        private int stackedFrom(int width, boolean most) {
+            int small = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.SMALL);
+            int lines = !most ? SESSION_LINES : 1 + Math.max(SESSION_LINES, sessionArea.wrapped(longestSession(),
+                sessionArea.getFontMetrics(sessionArea.getFont()), width).size());
+            Insets insets = getInsets();
+            return insets.top + start.getPreferredSize().height + 2 * ((BorderLayout) getLayout()).getVgap()
+                + tableView.stackedHeight(tableView.oneRowWidths()[most ? 1 : 0] > width) + small
+                + burnArea.getFontMetrics(burnArea.getFont()).getHeight()
+                + lines * sessionArea.getFontMetrics(sessionArea.getFont()).getHeight()
+                + settingsSection.getPreferredSize().height + insets.bottom;
+        }
+
+        private void readTableWidth() {
+            if (tableView.readableWidth() > 0) {
+                tableWidth = tableView.readableWidth();
+            }
+        }
+
         /** The messages' height when they wrap at this width. */
         private int messagesHeight(int width) {
             if (messages.getWidth() != width) {
@@ -1052,6 +1203,18 @@ public final class VeAutotunePane extends JPanel {
             }
             return cockpit.getPreferredSize().height + small + table + below;
         }
+    }
+
+    /**
+     * [tag:ve_grown_column] The column's size first: what the open Settings leave the rest is counted with it. Open
+     * Settings take the height it grows by: the column has its usual size then.
+     */
+    @Override
+    public void doLayout() {
+        Insets insets = getInsets();
+        cockpit.growFor(getWidth(), settingsSection.isOpen() ? 0 : getHeight(), column -> ((Body) body.getLayout())
+            .keepsTables(getWidth() - insets.left - insets.right, getHeight(), column));
+        super.doLayout();
     }
 
     /** One below the other, each at full width and as high as it asks. */
@@ -1127,8 +1290,15 @@ public final class VeAutotunePane extends JPanel {
             revalidate();
             repaint();
         }
-        howItWorks.getAccessibleContext().setAccessibleName(show ? "Hide how it works" : "Show how it works");
+        nameHowItWorks();
         showResult();
+        // Where the result card gives way to the checklist the cells' counts come back under the tables.
+        showSession(false);
+    }
+
+    private void nameHowItWorks() {
+        howItWorks.getAccessibleContext().setAccessibleName(introCard.isVisible() && !introCard.isFolded()
+            ? "Hide how it works" : "Show how it works");
     }
 
     /**
@@ -1209,8 +1379,13 @@ public final class VeAutotunePane extends JPanel {
                 result.update(looks, learnable, linkProblem == null && !tuneUnread());
                 resultCard.setResult(result);
             }
-            showCard(result != null && result.shows() && !introCard.isVisible());
+            showCard(resultShows());
         });
+    }
+
+    /** [tag:ve_result_card] The card shows, or will at the next refresh; the counts under the tables then wait. */
+    private boolean resultShows() {
+        return result != null && result.shows() && !introCard.isVisible();
     }
 
     /** [tag:ve_result_card] Closes the card for good. */
@@ -1220,6 +1395,7 @@ public final class VeAutotunePane extends JPanel {
                 result = null;
                 tableView.clearOutline();
                 showResult();
+                showSession(false);
             }
         });
     }
@@ -1550,7 +1726,8 @@ public final class VeAutotunePane extends JPanel {
         }
         int cleared = handEditedCells(image, live);
         // The VE that Restore starting VE put back, into tables read again since Start: nobody edited it in Tuning.
-        boolean restored = !live && writer != null && writer.restoredVe() && writer.holdsLastWrite(image);
+        boolean restored = !live && restoreComes && writer != null && writer.holdsLastWrite(image);
+        restoreComes = false;
         if (restored) {
             // Often a whole ride's cells: most of the cells around them hold no data since the tables were read again.
             if (hasData()) {
@@ -1633,9 +1810,39 @@ public final class VeAutotunePane extends JPanel {
         return handEditedCells(image, live, false);
     }
 
+    /**
+     * [tag:ve_locked_fit] Before an edit clears their readings: every locked cell with an error number keeps the VE that
+     * fits it, for the operator who is typing it in. A tune loaded in Tuning is no edit: then none stays. Display only,
+     * so a failure stops no edit.
+     */
+    private void keepLockedFits() {
+        boolean loaded = loadSeen || context.isTuneReviewInProgress();
+        Cells source = new Cells();
+        try {
+            for (int t = 0; t < previews.size(); t++) {
+                VeAutotune tune = previews.get(t).tune;
+                for (int row = 0; row < tune.ve.y.length; row++) {
+                    for (int col = 0; col < tune.ve.x.length; col++) {
+                        if (!tune.isLocked(row, col)) {
+                            continue;
+                        }
+                        double trim = source.ecuTrim(t, row, col);
+                        VeAutotune.LockedFit fit = tune.lockedFit(row, col, trim, limits);
+                        if (loaded || fit != null) {
+                            tune.keepFit(row, col, loaded ? Double.NaN : fit.ve, trim);
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // The box then has no number to keep; the edit goes on.
+        }
+    }
+
     /** @param readFromImage the tables were just read again from {@code image} ({@link #carryLive}) */
     private int handEditedCells(ConfigurationImage image, boolean live, boolean readFromImage) {
         editedAfterStop |= !live;
+        keepLockedFits();
         byte[][] before = live ? writer.tookEdit(image) : null;
         byte[][] now = live ? writer.session.veBytes(image) : null;
         // What the tables hold: a live write still on its way reaches them once the ECU's RAM holds it.
@@ -1901,6 +2108,16 @@ public final class VeAutotunePane extends JPanel {
             } else {
                 showFrame(Collections.emptyMap());
             }
+            if (linked) {
+                countUnseenRun();
+                if (context.tuneWriteSettings.isManual()) {
+                    // Else Tuning is about to send the edit, and a read would go out ahead of it.
+                    readLockedTrims();
+                }
+            } else {
+                // The gap between the frames counts all of it.
+                ranUnseenAt = Double.NaN;
+            }
             status.setText(linkProblem);
             showStatus();
             tickLive(now());
@@ -2036,7 +2253,8 @@ public final class VeAutotunePane extends JPanel {
         // [tag:ve_result_card] New tables: the card's cells are gone.
         closeResult();
         cellCounts = null;
-        noDataCounts = null;
+        lookCounts = null;
+        jointCounts = null;
         limitsPanel.setTable(null);
         tableView.setSource(null);
         checks.clear();
@@ -2190,7 +2408,11 @@ public final class VeAutotunePane extends JPanel {
             if (collect.isSelected()) {
                 frameRate.add(frame.time);
             }
+            countEngineRun(frame);
             newestFrame = frame.time;
+            if (Double.isNaN(trimsReadAt)) {
+                trimsReadAt = frame.time;
+            }
             if (guard != null) {
                 guard.add(frame, engine.liveHeld, engine.liveAfterStart, engine.liveWideband);
             }
@@ -2201,6 +2423,8 @@ public final class VeAutotunePane extends JPanel {
         }
         if (frames.isEmpty()) {
             resetReadouts();
+        } else {
+            readLockedTrims();
         }
         boolean pass = !latest.isEmpty();
         for (VeFilterRow check : checks) {
@@ -2232,15 +2456,21 @@ public final class VeAutotunePane extends JPanel {
     private void feedReadouts(VeAutotuneFrame frame) {
         for (int t = 0; t < previews.size(); t++) {
             Preview preview = previews.get(t);
-            boolean ready = engine == null || t >= engine.liveWideband.length || engine.liveWideband[t] == null;
-            preview.readout.add(frame.time, ready ? preview.tune.shownReading(frame.values) : Double.NaN);
+            double shown = widebandReady(t) ? preview.tune.shownReading(frame.values) : Double.NaN;
+            preview.readout.add(frame.time, shown);
+            preview.calm.add(frame.time, shown);
         }
+    }
+
+    private boolean widebandReady(int t) {
+        return engine == null || t >= engine.liveWideband.length || engine.liveWideband[t] == null;
     }
 
     /** [tag:ve_readout_smoothing] The cards' numbers start again from the next reading. */
     private void resetReadouts() {
         for (Preview preview : previews) {
             preview.readout.reset();
+            preview.calm.reset();
         }
     }
 
@@ -2486,12 +2716,18 @@ public final class VeAutotunePane extends JPanel {
     }
 
     @Nullable
-    int[] noDataCountsForUnitTest() {
-        return noDataCounts;
+    int[][] lookCountsForUnitTest() {
+        return lookCounts;
     }
 
     List<VeAutotune> tunesForUnitTest() {
         return tunes();
+    }
+
+    /** The learned trims the preview, Apply and Move trims go by. */
+    @Nullable
+    double[][][] trimsForUnitTest() {
+        return trims;
     }
 
     /**
@@ -2587,10 +2823,186 @@ public final class VeAutotunePane extends JPanel {
         return trimsOn == ecu.connection() && trimsRestarts == loadProof.restarts() ? trims : null;
     }
 
+    /**
+     * [tag:ve_restore_after_move] A move of the learned trims, or the check of an owed one, cleared the ECU's trims or may
+     * have: until they are read again none are known, neither for Restore starting VE nor for the cells of the stopped
+     * session. A Start that finishes a move begins its session with reads of its own.
+     */
+    private void trimsWereCleared() {
+        if (liveActive() || livePending != null) {
+            return;
+        }
+        trims = null;
+        previews.forEach(p -> p.tune.setTrims(null));
+        dropLockedTrims();
+        if (writer != null) {
+            feedTrims(null, now());
+        }
+    }
+
     /** The trims just came from the ECU as it runs now. */
     private void trimsReadHere() {
         trimsOn = ecu.connection();
         trimsRestarts = loadProof.restarts();
+        trimsReadAt = Double.NaN;
+        trimsReadAtRun = engineRan;
+        dropLockedTrims();
+    }
+
+    /** [tag:ve_locked_fit] The pane's own trims are read, or about to be: the locked cells go by them. */
+    private void dropLockedTrims() {
+        lockedTrims = null;
+        lockedTrimsAsk++;
+        lockedTrimsAskedAt = now();
+    }
+
+    /**
+     * [tag:ve_locked_fit] Adds the time since the frame before to {@link #engineRan} when the engine ran at either end of
+     * it, or when it is so long that a run in between went unseen.
+     */
+    private void countEngineRun(VeAutotuneFrame frame) {
+        double now = now();
+        double since = Double.isNaN(ranUnseenAt) ? frame.time - newestFrame : now - ranUnseenAt;
+        ranUnseenAt = Double.NaN;
+        ranSeenAt = now;
+        engineWatch.takeRan();
+        countEngineRun(since, !(VeAutotuneFrame.value(frame.values, VeSampleGates.RPM) == 0), now);
+    }
+
+    /**
+     * [tag:ve_locked_fit] The same without a frame: while the ECU does not run the working tune yet (a VE typed in
+     * Manual write mode waits there for as long as the operator likes, and the engine runs on), and for the time a
+     * hidden tab rested. The first of these counts goes back to the newest frame. An engine that stood at the count
+     * before and that no live poll showed running since has learned nothing, however long that was.
+     */
+    private void countUnseenRun() {
+        double now = now();
+        double since = now - (Double.isNaN(ranUnseenAt) ? ranSeenAt : ranUnseenAt);
+        ranUnseenAt = now;
+        boolean stood = !engineWatch.takeRan() && !engineRuns;
+        countEngineRun(stood ? 0 : since, !stood && !engineWatch.stopped(), now);
+    }
+
+    private void countEngineRun(double since, boolean runs, double now) {
+        // What kept the ECU's suspend until now had to be known at the count before.
+        if (since > 0 && (runs || engineRuns || since > LEARNED_ON_SECONDS) && !(now <= suspendedUntil)) {
+            engineRan += since;
+        }
+        engineRuns = runs;
+        suspendedUntil = keptArmed() ? writer.keepArmed().tookAt() + VeKeepArmed.SUSPEND_SECONDS : Double.NaN;
+    }
+
+    /** The newest of these counts shows the engine running. */
+    private boolean engineRuns;
+
+    /**
+     * [tag:ve_locked_fit] Live tuning reads the trims itself, while the ECU learns them ({@link #readTrimsLive}). A
+     * session that keeps the ECU's suspend does not: the ECU learns again only once the suspend ran out, in Manual
+     * write mode for one, and then the locked cells go by {@link #engineRan} as outside a session.
+     */
+    private boolean readsTrimsLive() {
+        return liveActive() && trimsLearn();
+    }
+
+    /**
+     * [tag:ve_locked_fit] Outside a live session the ECU goes on learning trims for as long as the engine runs, in one
+     * that keeps its suspend once that ran out, and the VE that would fit a locked cell counts on the trim there: they
+     * are read again each {@link #LIVE_TRIM_SECONDS} of such a run, for the lines of the locked cells; what a stopped
+     * session's other cells show follows ({@link #newerTrims}). The preview, Apply and Move trims keep the trims of the
+     * pane's own reads, whose rules they were made for. No read without a locked cell, on a hidden or closed tab, for a
+     * tune that learns no trims or whose trims say nothing about the VE's cells, or while anything else works with the
+     * ECU; one on the link stops between its pieces once Tuning has an edit or live tuning an upload to send.
+     */
+    private void readLockedTrims() {
+        double readAtRun = lockedTrims != null ? lockedTrims.atRun : trimsReadAtRun;
+        boolean live = liveActive();
+        if (engineRan - readAtRun < LIVE_TRIM_SECONDS || now() - lockedTrimsAskedAt < LIVE_TRIM_SECONDS
+                || hidden || readsTrimsLive() || livePending != null || !tuneLearnsTrims() || !trimsFitVe()
+                || VeLtftTrims.of(ini) == null || ecu.connection() == null || runReadDue || loadPending()
+                || beforeRun() || restartReadDue()
+                || applyReading || sequence != null && sequence.busy() || debtCheck != null && debtCheck.busy()
+                || debtCheckDue(now()) || trimClear != null && trimClear.busy() || writer != null && writer.inFlight()
+                || live && liveUploadWaits || burnDue || burning() || ecu.burnRunning() || !anyLocked()) {
+            return;
+        }
+        lockedTrimsAskedAt = now();
+        int id = ++lockedTrimsAsk;
+        Object connection = ecu.connection();
+        int restarts = loadProof.restarts();
+        double atRun = engineRan;
+        ConfigurationImage tune = ecu.working();
+        ecu.readTrims(read -> {
+            if (id != lockedTrimsAsk || readsTrimsLive()) {
+                return;
+            }
+            if (read == VeApplySequence.Ecu.GAVE_WAY) {
+                lockedTrimsAskedAt = now() - LIVE_TRIM_SECONDS + LIVE_TRIM_WANTED_SECONDS;
+            } else if (read != null) {
+                lockedTrims = new LockedTrims(read, connection, restarts, atRun);
+                tableView.takeCellsAgain();
+            }
+        }, () -> live && liveUploadWaits || ecu.working() != tune);
+    }
+
+    /** Some cell whose trim could be known is locked. */
+    private boolean anyLocked() {
+        for (Preview preview : previews) {
+            VeAutotune tune = preview.tune;
+            for (int row = 0; tune.reportsAppliedTrim() && row < tune.ve.y.length; row++) {
+                for (int col = 0; col < tune.ve.x.length; col++) {
+                    if (tune.isLocked(row, col)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * [tag:ve_locked_fit] The trim the ECU has in a cell now, as a fraction; NaN where it is not known. It is known
+     * where the ECU applies none, or where the trims were read since its stored ones landed ([tag:ve_trim_load]),
+     * belong to the VE's own load ([tag:ve_trim_other_load]) and count in the readings, and the ECU cannot have learned
+     * on for long since: while live tuning reads them itself by the readings of the cell since the read, else by the
+     * time the engine ran, with or without readings the tab learns. Without a connection the ones last read are the
+     * ones the ECU has.
+     */
+    private double trimNow(VeAutotune tune, int row, int col) {
+        if (!trimsCounted()) {
+            return 0;
+        }
+        Object connection = ecu.connection();
+        if (!tune.reportsAppliedTrim() || !trimsFitVe()
+                || connection != null && (runReadDue || loadPending() || beforeRun())) {
+            return Double.NaN;
+        }
+        if (lockedTrims != null && !readsTrimsLive()) {
+            double[][] bank = bankOf(lockedTrims.read, tune);
+            return bank == null || connection != null && (lockedTrims.connection != connection
+                || lockedTrims.restarts != loadProof.restarts()) || engineRan - lockedTrims.atRun > LEARNED_ON_SECONDS
+                ? Double.NaN : bank[row][col];
+        }
+        boolean learnedOn = readsTrimsLive() ? tune.leanLastData(row, col) - trimsReadAt > LEARNED_ON_SECONDS
+            : tuneLearnsTrims() && engineRan - trimsReadAtRun > LEARNED_ON_SECONDS;
+        return !tune.hasTrims() || connection != null && trimsHere() == null || learnedOn ? Double.NaN : tune.trim(row, col);
+    }
+
+    /** The trims of the table's bank, or null where they are not of its size. */
+    @Nullable
+    private static double[][] bankOf(@Nullable double[][][] read, VeAutotune tune) {
+        int bank = tune.trimBank;
+        return read != null && bank >= 1 && bank <= read.length && read[bank - 1].length == tune.ve.y.length
+            && read[bank - 1][0].length == tune.ve.x.length ? read[bank - 1] : null;
+    }
+
+    /**
+     * [tag:ve_after_stop] The table's trims of the read for the locked cells' lines, where that is the newest: the trim
+     * a session's other cells name, and after its Stop the one that may hold them. Null where the tab's own read is
+     * newer.
+     */
+    @Nullable
+    private double[][] newerTrims(VeAutotune tune) {
+        return lockedTrims == null || readsTrimsLive() ? null : bankOf(lockedTrims.read, tune);
     }
 
     /** Reads the learned trims for the preview; Apply reads them again. */
@@ -2606,7 +3018,9 @@ public final class VeAutotunePane extends JPanel {
             return;
         }
         int id = ++trimRead;
+        keepTrimsAfterStop();
         trims = null;
+        dropLockedTrims();
         previews.forEach(p -> p.tune.setTrims(null));
         // While an Apply is under way the ECU's trims are about to be cleared; they are read again once it is done.
         if (!trimsCounted() || previews.isEmpty() || VeLtftTrims.of(ini) == null
@@ -2627,7 +3041,21 @@ public final class VeAutotunePane extends JPanel {
         });
     }
 
+    /**
+     * [tag:ve_after_stop] A stopped session's cells go by the trims read last until others are read: they are kept in
+     * the session before the tab lets go of them for a read that may fail.
+     */
+    private void keepTrimsAfterStop() {
+        double[][][] last = lockedTrims != null ? lockedTrims.read : trims;
+        if (last != null && writer != null && !liveActive()) {
+            feedTrims(last, now());
+        }
+    }
+
     private void showTrims(@Nullable double[][][] read) {
+        if (read == null) {
+            keepTrimsAfterStop();
+        }
         trimsReadHere();
         previewTrims(read);
     }
@@ -2635,11 +3063,8 @@ public final class VeAutotunePane extends JPanel {
     private void previewTrims(@Nullable double[][][] read) {
         trims = read;
         for (Preview preview : previews) {
-            int bank = preview.tune.trimBank;
-            boolean fits = read != null && bank >= 1 && bank <= read.length && read[bank - 1].length == preview.tune.ve.y.length
-                && read[bank - 1][0].length == preview.tune.ve.x.length;
             // The preview shows what Apply's default plan writes ([tag:ve_trim_left_out]).
-            preview.tune.setTrims(fits ? read[bank - 1] : null, baseline == null ? Double.NaN : removeLimit(baseline));
+            preview.tune.setTrims(bankOf(read, preview.tune), baseline == null ? Double.NaN : removeLimit(baseline));
         }
         updateApply();
     }
@@ -2771,20 +3196,40 @@ public final class VeAutotunePane extends JPanel {
 
     /** The note, then live tuning's own state. */
     private void showLive() {
-        String state = writer == null ? null : liveText();
-        String text = liveNote == null ? state : state == null || state.isEmpty() ? liveNote : liveNote + "  " + state;
-        liveState.setText(text == null ? "" : text);
-        sessionArea.setReserveText(afterStopShape());
+        liveState.setText(noteAnd(writer == null ? "" : liveText(true)));
+        liveShown = noteAnd(writer == null ? "" : liveText(false));
+        showSessionArea();
+    }
+
+    private String noteAnd(String state) {
+        return liveNote == null ? state : state.isEmpty() ? liveNote : liveNote + "  " + state;
+    }
+
+    /** {@link #liveState} as {@link #sessionArea} shows it. */
+    private String liveShown = "";
+
+    /** While live tuning runs the counts come first, so that a message that comes or goes moves none of them. */
+    private void showSessionArea() {
+        boolean live = writer != null && writer.active();
+        String counts = sessionLine.getText().trim();
+        String first = live ? counts : liveShown;
+        String second = live ? liveShown : counts;
+        String text = first.isEmpty() || second.isEmpty() ? first + second : first + "\n" + second;
+        if (!text.equals(sessionShown.getText())) {
+            sessionShown.setText(text);
+        }
+        sessionArea.setReserveText(comingText());
     }
 
     /**
-     * [tag:ve_fixed_status_height] While live tuning writes: what live tuning's state and the session line would say
-     * right after Stop now, so that their area keeps those lines and they move no table at Stop; empty otherwise. The
-     * result card, which opens above the table, does move it ([tag:ve_result_card]).
+     * [tag:ve_fixed_status_height] The longest text to come, so that the area keeps its lines and moves no table: while
+     * live tuning writes, what its state and the session line would say right after Stop now; while the result card
+     * shows, the session line that comes back when it closes; empty otherwise. With both cylinders in the line,
+     * whichever table shows. The card itself, which opens above the table, does move it ([tag:ve_result_card]).
      */
-    private String afterStopShape() {
+    private String comingText() {
         if (writer == null || !writer.active()) {
-            return "";
+            return resultShows() ? liveShown + "\n" + cellsText(true, null, -1) : "";
         }
         StringBuilder text = new StringBuilder("Stopped. ").append(THIS_SESSION).append(summary(true));
         if (burnRefused() && unburned()) {
@@ -2794,7 +3239,22 @@ public final class VeAutotunePane extends JPanel {
                 text.append(' ').append(keyCycle);
             }
         }
-        return text.append('\n').append(sessionLine.getText()).toString();
+        return text.append('\n').append(cellsText(true, null, -1)).toString();
+    }
+
+    /** The longest {@link #comingText} in the usual case, with the limits set: every cell at its session limit. */
+    private String longestSession() {
+        List<String> changes = new ArrayList<>();
+        List<String> cells = new ArrayList<>();
+        for (Preview preview : previews) {
+            String name = VeTableView.cylinderName(preview.tune.ve.title);
+            int all = preview.tune.ve.x.length * preview.tune.ve.y.length;
+            int[] counts = new int[VeCellNeed.Look.values().length];
+            Arrays.fill(counts, all);
+            changes.add(VeLiveSession.changedText(name, all, 0.5, all, limits));
+            cells.add(name + ": " + String.join(", ", countTexts(counts, true)));
+        }
+        return "Stopped. " + THIS_SESSION + String.join("; ", changes) + ".\n" + NOW + String.join("; ", cells) + ".";
     }
 
     /** An entry in Settings that is not valid blocked the action: Settings opens to show it. */
@@ -3057,6 +3517,9 @@ public final class VeAutotunePane extends JPanel {
             }
             startFuelNoted = null;
             moveRecord = null;
+            if (!nothing) {
+                trimsWereCleared();
+            }
         }
         if (beforeMove != null && !sequence.busy()) {
             if (sequence.phase() == VeApplySequence.Phase.FAILED && sequence.changedNothing()) {
@@ -3342,6 +3805,9 @@ public final class VeAutotunePane extends JPanel {
             feedTrims(null, now());
             runReadDue = true;
         }
+        if (debtCheck.result() == VeTrimDebt.Check.CLEAR) {
+            trimsWereCleared();
+        }
         showBurn();
         readTrims();
     }
@@ -3583,7 +4049,20 @@ public final class VeAutotunePane extends JPanel {
         return true;
     }
 
-    /** Why live tuning cannot start now, or null. */
+    /**
+     * [tag:ve_checklist_fold] Start first has to finish an earlier move of the learned trims ({@link #resumable}). It
+     * refuses that with the engine running, and with any record of a move while the ECU still loads its stored trims
+     * ({@link #startTrimsLoaded}). Without trims read the record alone says whether the move is unfinished.
+     */
+    private boolean moveOwed() {
+        return trimsCounted() && fittingDebt() != null
+            && (loadPending() || (trims == null ? storedDebt.moving : trimStateProblem() != null));
+    }
+
+    /**
+     * Why live tuning cannot start now, or null. What the trims Start reads may still say against it is
+     * {@link #moveOwed}'s.
+     */
     @Nullable
     private String liveProblem() {
         if (applyReading || sequence != null && sequence.busy() || livePending != null
@@ -3883,6 +4362,10 @@ public final class VeAutotunePane extends JPanel {
         }
         // [tag:ve_start_at_once] Here, not where collecting begins: a preview collects too and leaves the card.
         sessionStarted = true;
+        if (introCard.isFolded()) {
+            // [tag:ve_checklist_fold] A line that says to press Start has done its job, also where How it works opened it.
+            introWanted = null;
+        }
         if (introWanted == null) {
             showIntro();
         }
@@ -3932,6 +4415,7 @@ public final class VeAutotunePane extends JPanel {
         burnWhenTaken();
         // [tag:ve_result_card] Last: the Burn is asked for by now, and goes out after the last write.
         openResult();
+        showSession(false);
     }
 
     /**
@@ -4531,6 +5015,7 @@ public final class VeAutotunePane extends JPanel {
         restoreRecord = record;
         // The stopped session's own write once more; tables read again since Start take it as an edit.
         editedAfterStop &= !writer.session.tunes.equals(tunes());
+        restoreComes = editedAfterStop;
         // [tag:ve_result_card] Restore was sent: the result is taken back.
         closeResult();
         // [tag:ve_burn] With no session live the VE brought back is burned once the ECU took it.
@@ -4609,16 +5094,57 @@ public final class VeAutotunePane extends JPanel {
             for (int t = 0; t < previews.size(); t++) {
                 VeStatus.Line line = steadies.get(t).update(cylinderLine(t), time);
                 Preview preview = previews.get(t);
-                statusStrip.show(t, line, reading(preview.tune, latest.isEmpty(), shownEnrichment,
-                    preview.readout.shown(preview.tune.measured)));
+                VeStatusStrip.Reading reading = cardReading(preview, preview.readout);
+                statusStrip.show(t, onTarget(preview, line, reading), reading);
             }
         }
         showSession(false);
         showCockpit();
         if (introCard.isVisible()) {
-            introCard.show(checklist(), startFacts());
+            List<VeIntroCard.Item> items = checklist();
+            introCard.show(items, startFacts());
+            // [tag:ve_checklist_fold] Never while live tuning runs: the card would move the table. While Start or Apply
+            // reads the trims the card stays as it is: Start refuses then, but no check has failed.
+            if (liveActive() || !applyReading) {
+                introCard.fold(liveActive() ? null : collect.isSelected() ? VeIntroCard.previewReady(items.size())
+                    : VeIntroCard.ready(items.size()), liveProblem() == null && !moveOwed(),
+                    statusClock.getAsDouble());
+            }
         }
         showNotes();
+    }
+
+    private VeStatusStrip.Reading cardReading(Preview preview, VeReadoutSmoother readout) {
+        return reading(preview.tune, latest.isEmpty(), shownEnrichment, readout.shown(preview.tune.measured));
+    }
+
+    /** [tag:ve_card_on_target] The card's line with whether the cylinder is on target, or how far off it is. */
+    private VeStatus.Line onTarget(Preview preview, VeStatus.Line line, VeStatusStrip.Reading reading) {
+        // With the smoothing Off the printed number swings with every reading: the calmed one tells.
+        VeStatusStrip.Reading calm = preview.readout.mode() == VeReadoutSmoother.Mode.OFF
+            ? cardReading(preview, preview.calm) : reading;
+        boolean ready = widebandReady(preview.index);
+        double off = ready ? calm.off() : Double.NaN;
+        double beyond = VeStatus.OnTarget.beyond(ready ? exactlyOff(preview) : Double.NaN, off,
+            need -> preview.tune.doneWithinAt(latest, need, limits));
+        return preview.onTarget.update(line, off, beyond, newestFrame);
+    }
+
+    /**
+     * How far the calmed reading is from the target the learning aims at in this frame, neither rounded; NaN without
+     * one of them. The target the card shows takes up a temperature correction later and in steps
+     * ({@link VeEnrichment#next}).
+     */
+    private double exactlyOff(Preview preview) {
+        VeAutotune tune = preview.tune;
+        if (!(tune.measured > 0 && tune.desired > 0)) {
+            return Double.NaN;
+        }
+        VeReadoutSmoother readout = preview.readout.mode() == VeReadoutSmoother.Mode.OFF ? preview.calm
+            : preview.readout;
+        double calmed = readout.calmed(tune.measured);
+        double now = (calmed > 3) == (tune.measured > 3) ? calmed : tune.measured;
+        return now / tune.enrichment.effective(tune.desired) - 1;
     }
 
     /**
@@ -4683,7 +5209,10 @@ public final class VeAutotunePane extends JPanel {
         return closedLoop != null && closedLoop < 0.5;
     }
 
-    /** RPM and load of the table shown, the cell target of each table shown, and their cells' counts. */
+    /**
+     * RPM and load of the table shown, the cell target of each table shown, and their cells' counts: the sum of two
+     * tables, or each cell once where one table stands for both ([tag:ve_joint_table]), with the one box its cell needs.
+     */
     void showCockpit() {
         int shown = Math.max(0, Math.min(tableView.shown(), previews.size() - 1));
         VeAutotune tune = previews.isEmpty() ? null : previews.get(shown).tune;
@@ -4694,26 +5223,31 @@ public final class VeAutotunePane extends JPanel {
         // [tag:ve_autotune_done_within] The band at the target under the engine, beside its entry.
         limitsPanel.showTarget(data ? tune.desired : Double.NaN);
         List<VeCellGrid> grids = tableView.shownGrids();
-        cockpit.target.show(VeCockpit.targets(grids, tableView.grids, tableView.cells(), notRunning(),
-            unburnedCells > 0 && engineStopped() ? burnNow(unburnedCells) : "", bothCylinders));
+        VeCellAim notRunning = notRunning();
+        cockpit.target.show(VeCockpit.targets(tableView.boxGrids(bothCylinders, statusClock.getAsDouble()),
+            tableView.grids, tableView.cells(), notRunning, unburnedCells > 0 && engineStopped()
+                ? burnNow(unburnedCells) : "", bothCylinders));
         cockpit.target.setGliding(boxGlides());
-        int[][] counts = cellCounts;
-        int[] blank = noDataCounts;
-        if (counts == null || blank == null || grids.isEmpty()) {
-            cockpit.showCounts(null, 0);
+        // [tag:ve_running_heading] Of the cell the box names, at the same moment, and none where it names none.
+        tableView.light(notRunning == null);
+        int[][] counts = lookCounts;
+        if (counts == null || grids.isEmpty()) {
+            cockpit.showCounts(null);
             return;
         }
-        int[] sum = new int[3];
-        int noData = 0;
+        if (tableView.showsJoint()) {
+            cockpit.showCounts(jointCounts);
+            return;
+        }
+        int[] sum = new int[VeCellNeed.Look.values().length];
         for (VeCellGrid grid : grids) {
             if (grid.index < counts.length) {
-                noData += blank[grid.index];
                 for (int i = 0; i < sum.length; i++) {
                     sum[i] += counts[grid.index][i];
                 }
             }
         }
-        cockpit.showCounts(sum, noData);
+        cockpit.showCounts(sum);
     }
 
     /**
@@ -5116,10 +5650,10 @@ public final class VeAutotunePane extends JPanel {
             : new VeIntroCard.Item(false, data ? "No RPM or throttle reading: check those sensors."
             : "RPM and throttle: no live data yet."));
         if (context.tuneWriteSettings.isManual()) {
-            items.add(new VeIntroCard.Item(false, "Needs you: " + VeApplySequence.MANUAL + ", then start."));
+            items.add(VeIntroCard.Item.setting("Needs you: " + VeApplySequence.MANUAL + ", then start."));
         }
         if (closedLoopDuringWrites()) {
-            items.add(new VeIntroCard.Item(false, VeStartLines.CLOSED_LOOP_ITEM));
+            items.add(VeIntroCard.Item.setting(VeStartLines.CLOSED_LOOP_ITEM));
         }
         String blocked = null;
         for (VeFilterRow check : checks) {
@@ -5152,6 +5686,7 @@ public final class VeAutotunePane extends JPanel {
         if (!text.equals(sessionLine.getText())) {
             sessionLine.setText(text);
         }
+        showSessionArea();
     }
 
     /**
@@ -5165,12 +5700,12 @@ public final class VeAutotunePane extends JPanel {
 
     /**
      * What the session line depends on besides the counts of a running collection: start, stop, a confirmed write,
-     * Undo, Restore, reset, Burn and the connection. A change shows at once.
+     * Undo, Restore, reset, Burn, the connection, the table shown and the result card. A change shows at once.
      */
     private List<Object> sessionState() {
         return Arrays.asList(writer, writer == null ? null : writer.active(), writer == null ? null : writer.state(),
             writer == null ? 0 : writer.session.writes, linkProblem, unburned(), previewed, collect.isSelected(),
-            sequence == null ? null : sequence.phase(), baseline, burnedVe, engine,
+            sequence == null ? null : sequence.phase(), baseline, burnedVe, engine, tableView.shown(), resultShows(),
             // The Burn advice follows the record, which a move's end changes after its phase ([tag:ve_trim_move]).
             storedDebt == null ? null : storedDebt.moving, storedDebt == null ? null : storedDebt.saved);
     }
@@ -5178,89 +5713,105 @@ public final class VeAutotunePane extends JPanel {
     String sessionText() {
         if (previews.isEmpty()) {
             cellCounts = null;
-            noDataCounts = null;
+            lookCounts = null;
+            jointCounts = null;
             return " ";
         }
-        List<String> parts = new ArrayList<>();
         boolean any = false;
         int[][] counted = new int[previews.size()][3];
-        int[] noData = new int[previews.size()];
+        int[][] looks = new int[previews.size()][VeCellNeed.Look.values().length];
+        int[] wouldChange = new int[previews.size()];
         Cells source = new Cells();
-        boolean stopped = writer != null && !writer.active();
+        VeTableCells table = tableView.cells();
+        VeJointNeed.Counts joint = tableView.joint == null ? null : new VeJointNeed.Counts(table.tables[0].rows,
+            table.tables[0].cols);
         for (int t = 0; t < previews.size(); t++) {
-            Preview preview = previews.get(t);
-            VeAutotune tune = preview.tune;
+            VeAutotune tune = previews.get(t).tune;
             int session = sessionIndex(tune);
-            int changed = 0;
-            int want = 0;
-            int done = 0;
-            int more = 0;
-            // [tag:ve_changed_count] After Stop, in the cell box's words.
-            int wantNow = 0;
-            int inside = 0;
-            int checking = 0;
-            int collecting = 0;
             for (int row = 0; row < tune.ve.y.length; row++) {
                 for (int col = 0; col < tune.ve.x.length; col++) {
                     // The proposal the cell box shows, so that the counts never lag it.
                     VeCellProposal cell = source.proposal(t, row, col);
-                    noData[t] += VeCellNeed.of(source, t, row, col, cell).look == VeCellNeed.Look.NO_DATA ? 1 : 0;
-                    if (session >= 0 ? Math.abs(writer.session.fuelChange(session, row, col)) > 1e-9
-                            : cell.status == VeCellProposal.Status.UPDATED || cell.status == VeCellProposal.Status.LIMITED) {
-                        changed++;
+                    VeCellNeed.Look look = table.need(t, row, col, cell).look;
+                    looks[t][look.ordinal()]++;
+                    if (joint != null) {
+                        joint.add(t, row, col, look, VeTableCells.error(tune, row, col, cell));
                     }
-                    if (cell.status == VeCellProposal.Status.UPDATED || cell.status == VeCellProposal.Status.LIMITED
-                            || cell.status == VeCellProposal.Status.SESSION_LIMIT) {
-                        want++;
+                    boolean changes = cell.status == VeCellProposal.Status.UPDATED
+                        || cell.status == VeCellProposal.Status.LIMITED;
+                    boolean low = cell.status == VeCellProposal.Status.LOW_DATA;
+                    if (session < 0 && changes) {
+                        wouldChange[t]++;
                     }
-                    if (cell.status == VeCellProposal.Status.WITHIN_DEADBAND) {
-                        done++;
-                    } else if (cell.status == VeCellProposal.Status.LOW_DATA) {
-                        more++;
-                    }
+                    // A cell with hardly any data is no data yet, as the table lists it; one held for reversion has it.
+                    any |= session >= 0 && Math.abs(writer.session.fuelChange(session, row, col)) > 1e-9 || changes
+                        || cell.status == VeCellProposal.Status.SESSION_LIMIT || look == VeCellNeed.Look.DONE
+                        || (low || cell.status == VeCellProposal.Status.REVERSION_HELD)
+                        && look != VeCellNeed.Look.NO_DATA;
+                    counted[t][0] += cell.status == VeCellProposal.Status.WITHIN_DEADBAND ? 1 : 0;
                     // [tag:ve_fill_mark] A removal the session refuses changes nothing.
-                    boolean changes = VeCockpit.changes(cell) && !VeTableCells.removalRefused(source, t, cell);
-                    if (changes) {
-                        counted[t][1]++;
-                    }
-                    VeTableCells.BuildUp buildUp = VeTableCells.buildUp(source, t, row, col, cell);
-                    if (changes) {
-                        wantNow++;
-                    } else if (cell.status == VeCellProposal.Status.WITHIN_DEADBAND) {
-                        // screen-6: done exactly where the table marks the cell Done.
-                        inside++;
-                    } else if (cell.checking || buildUp == VeTableCells.BuildUp.CHECKING
-                            || buildUp == VeTableCells.BuildUp.MEASURED) {
-                        checking++;
-                    } else if (cell.status == VeCellProposal.Status.LOW_DATA) {
-                        collecting++;
-                    }
+                    counted[t][1] += VeCockpit.changes(cell) && !VeTableCells.removalRefused(source, t, cell) ? 1 : 0;
+                    counted[t][2] += low ? 1 : 0;
                 }
             }
-            counted[t][0] = done;
-            counted[t][2] = more;
-            any |= changed + want + done + more > 0;
-            String name = VeTableView.cylinderName(tune.ve.title);
-            if (session >= 0 && stopped) {
-                // Once live tuning stopped, its own line says what it changed; this one what the cells say now, in the
-                // box's and the legend's word for a cell left alone: "done" (words-4).
-                parts.add(String.format(Locale.ROOT, "%s: %d %s a change, %d done, %d checking, "
-                    + "%d collecting", name, wantNow, wantNow == 1 ? "wants" : "want", inside, checking, collecting));
-            } else {
-                parts.add(String.format(Locale.ROOT, "%s: %d %s, %d done", name, changed,
-                    session >= 0 ? "changed" : "would change", done));
+            if (session >= 0) {
+                wouldChange[t] = -1;
             }
         }
         cellCounts = counted;
-        noDataCounts = noData;
-        String text = any ? (stopped ? NOW : "") + String.join("; ", parts) + "." : "No data yet.";
+        lookCounts = looks;
+        jointCounts = joint == null ? null : joint.looks;
+        boolean stopped = writer != null && !writer.active();
+        String text = stopped && resultShows() ? "" : any ? cellsText(stopped, wouldChange, alone()) : "No data yet.";
         // Once live tuning stopped, its own line says it, with Restore as the other way.
-        boolean liveSaysIt = writer != null && !writer.active();
-        if (burnRefused() && unburned() && !liveSaysIt) {
+        if (burnRefused() && unburned() && !stopped) {
             // [tag:ve_burn] A half-done move is finished first; otherwise the not-burned line above says it.
-            text += "    " + burnAdvice() + ".";
+            text += (text.isEmpty() ? "" : "    ") + burnAdvice() + ".";
         }
-        return text;
+        return text.isEmpty() ? " " : text;
+    }
+
+    /**
+     * [tag:ve_cell_need] "Front: 40 done, 0 still off, 28 ride more.": the last counts, in the To do view's words. A
+     * table that shows alone is left out, because the cockpit counts it; with both shown the cockpit has their sum, or
+     * each cell once where one table stands for both ([tag:ve_joint_table]), and this line each cylinder's own. So each
+     * number shows once.
+     * @param stopped     as after Stop: with the cells that have no data yet, as the result card has them
+     * @param wouldChange per table: the cells Apply would change, said of every table; negative or null in a session
+     * @param alone       the table that shows alone; negative where both or the joint one show, and for the longest text
+     */
+    private String cellsText(boolean stopped, @Nullable int[] wouldChange, int alone) {
+        List<String> parts = new ArrayList<>();
+        for (int t = 0; lookCounts != null && t < lookCounts.length; t++) {
+            List<String> counts = new ArrayList<>();
+            if (wouldChange != null && wouldChange[t] >= 0) {
+                counts.add(wouldChange[t] + " would change");
+            }
+            if (t != alone) {
+                counts.addAll(countTexts(lookCounts[t], stopped));
+            }
+            if (!counts.isEmpty()) {
+                parts.add(VeTableView.cylinderName(previews.get(t).tune.ve.title) + ": " + String.join(", ", counts));
+            }
+        }
+        return parts.isEmpty() ? "" : (stopped ? NOW : "") + String.join("; ", parts) + ".";
+    }
+
+    /** "40 done", "0 still off", ...: the cells per {@link VeCellNeed.Look}, by its ordinal. */
+    private static List<String> countTexts(int[] cells, boolean withoutDataToo) {
+        List<String> texts = new ArrayList<>();
+        for (VeCellNeed.Look look : VeCellNeed.COUNTED) {
+            if (withoutDataToo || look != VeCellNeed.Look.NO_DATA) {
+                texts.add(cells[look.ordinal()] + " " + look.label.toLowerCase(Locale.ROOT));
+            }
+        }
+        return texts;
+    }
+
+    /** The table that shows alone, or -1. */
+    private int alone() {
+        List<VeCellGrid> shown = tableView.shownGrids();
+        return shown.size() == 1 ? shown.get(0).index : -1;
     }
 
     /** [tag:ve_changed_count] Before the cells' state after Stop, below the session's result. */
@@ -5349,7 +5900,7 @@ public final class VeAutotunePane extends JPanel {
         text.append(trimClearDetails());
         text.append("\nStatus\n");
         for (int t = 0; t < previews.size(); t++) {
-            VeStatus.Line line = steadies.get(t).shown();
+            VeStatus.Line line = previews.get(t).onTarget.shown();
             String name = VeTableView.cylinderName(previews.get(t).tune.ve.title);
             // A detail is a sentence of its own; the short line follows the level after a comma.
             text.append("  ").append(name).append(": ").append(line == null ? "" : line.detail == null
@@ -5742,13 +6293,17 @@ public final class VeAutotunePane extends JPanel {
     static final String NOT_SUSPENDED = "The ECU says its corrections are not paused, even though live tuning keeps "
         + "sending it the rear VE table.";
 
-    /** Live tuning's state, and once it stopped what an unfinished move of the trims asks before a Burn. */
-    private String liveText() {
+    /**
+     * Live tuning's state, and once it stopped what an unfinished move of the trims asks before a Burn.
+     * @param changedToo [tag:ve_changed_count] with the count of the changed cells while live tuning writes, for
+     *                   Details; under the tables it stays out: the Rear and Front buttons have it
+     */
+    private String liveText(boolean changedToo) {
         StringBuilder text = new StringBuilder();
         // Fuel only added for lack of trims comes first, ahead of the counts.
         String unread = writer.active() ? trimsUnread(writer.session, liveTrimFailed) : null;
         if (unread != null) {
-            text.append(unread).append(' ');
+            text.append(unread);
         }
         VeLiveWriter.State state = writer.state();
         String message = writer.message();
@@ -5757,7 +6312,10 @@ public final class VeAutotunePane extends JPanel {
             // sentence.
             message = stoppedText();
         }
-        text.append(message);
+        // A write on its way (UPLOADING) keeps the sentence of RUNNING.
+        if (changedToo || state != VeLiveWriter.State.RUNNING && state != VeLiveWriter.State.UPLOADING) {
+            sentence(text, message);
+        }
         // [tag:ve_burn] A half-done move is finished first; otherwise the not-burned line above says it.
         boolean unburned = burnRefused() && state != VeLiveWriter.State.RESTORING && unburned();
         if (!writer.active() && unburned) {
@@ -5780,9 +6338,7 @@ public final class VeAutotunePane extends JPanel {
             // Without fresh live data that shows the engine running or stopped nothing is sent, as on a lost link.
             String line = keptOffLine(suspended(), reported, now() - keep.tookAt(), now() - keep.firstTick(),
                 ecu.connection() == null || !engineRunning() && !engineStopped(), engineStopped());
-            if (!line.isEmpty()) {
-                text.append(' ').append(line);
-            }
+            sentence(text, line);
         } else if (!writer.active() && keep != null && keepsArmed()) {
             // [tag:ve_keep_armed_after_stop] The sentence names the tool's last write that changed the rear table: a
             // Restore the ECU took starts the ECU's 20 s anew; else Stop, where the ECU took a rear-table write in the
@@ -5796,6 +6352,10 @@ public final class VeAutotunePane extends JPanel {
             }
         }
         return text.toString();
+    }
+
+    private static void sentence(StringBuilder text, String sentence) {
+        text.append(text.length() == 0 || sentence.isEmpty() ? "" : " ").append(sentence);
     }
 
     /**
@@ -7016,6 +7576,10 @@ public final class VeAutotunePane extends JPanel {
         double blockedSince = Double.NaN;
         /** [tag:ve_readout_smoothing] The card's calmed big number. */
         final VeReadoutSmoother readout = new VeReadoutSmoother(readoutMode());
+        /** The same number calmed as in Normal, whatever the setting, for {@link #onTarget}. */
+        final VeReadoutSmoother calm = new VeReadoutSmoother(VeReadoutSmoother.Mode.NORMAL);
+        /** [tag:ve_card_on_target] Whether the card is green, and what it adds to "learning". */
+        final VeStatus.OnTarget onTarget = new VeStatus.OnTarget();
 
         Preview(VeAutotune tune, int index) {
             this.tune = tune;
@@ -7054,7 +7618,7 @@ public final class VeAutotunePane extends JPanel {
                 return tune.shownProposal(row, col);
             }
             return liveActive() ? writer.session.shownProposal(session, row, col)
-                : writer.session.stoppedProposal(session, row, col);
+                : writer.session.stoppedProposal(session, row, col, newerTrims(tune));
         }
     }
 
@@ -7117,8 +7681,29 @@ public final class VeAutotunePane extends JPanel {
         }
 
         @Override
+        public double ecuTrim(int table, int row, int col) {
+            return trimNow(tune(table), row, col);
+        }
+
+        @Override
+        public double lastTrim(int table, int row, int col) {
+            VeAutotune tune = tune(table);
+            double[][] bank = newerTrims(tune);
+            int session = sessionIndex(tune);
+            if (bank == null && session >= 0) {
+                bank = writer.session.lastTrims(session);
+            }
+            return bank == null ? tune.trim(row, col) : bank[row][col];
+        }
+
+        @Override
         public boolean trimsOnOtherLoad() {
             return trimsCounted() && !trimsFitVe();
+        }
+
+        @Override
+        public boolean closedLoopOn() {
+            return VeAutotunePane.this.closedLoopOn();
         }
 
         @Override

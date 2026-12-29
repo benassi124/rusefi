@@ -136,7 +136,7 @@ class VeAutotuneScreenTest {
                 rig.frames(lean(), 1);
                 rig.pane.start.doClick();
                 rig.frames(lean(), 3);
-                assertEquals("learning", rig.pane.statusStrip.textForUnitTest(REAR), reason[0]);
+                assertEquals("3 % lean, learning", rig.pane.statusStrip.textForUnitTest(REAR), reason[0]);
                 Map<String, Double> aside = lean();
                 assertTrue(aside.containsKey(reason[0]), reason[0]);
                 aside.put(reason[0], 4.0);
@@ -156,8 +156,8 @@ class VeAutotuneScreenTest {
             rig.pane.start.doClick();
             rig.frames(lean(), 2);
             for (int t : new int[]{REAR, FRONT}) {
-                assertEquals(VeStatus.Level.WORKING, rig.pane.statusStrip.levelForUnitTest(t));
-                assertEquals("learning", rig.pane.statusStrip.textForUnitTest(t));
+                assertEquals(VeStatus.Level.OFF_TARGET, rig.pane.statusStrip.levelForUnitTest(t));
+                assertEquals("5 % lean, learning", rig.pane.statusStrip.textForUnitTest(t));
                 String reading = rig.pane.statusStrip.readingForUnitTest(t);
                 assertTrue(reading.startsWith("λ "), reading);
                 assertTrue(reading.contains("target"), reading);
@@ -165,13 +165,15 @@ class VeAutotuneScreenTest {
             Map<String, Double> cold = lean();
             cold.put("coolant", 40.0);
             rig.frames(cold, 0.3);
-            assertEquals("learning", rig.pane.statusStrip.textForUnitTest(REAR), "a short wait does not flicker");
+            assertEquals("5 % lean, learning", rig.pane.statusStrip.textForUnitTest(REAR),
+                "a short wait does not flicker");
             rig.frames(cold, 1);
             assertEquals(VeStatus.Level.WAITING, rig.pane.statusStrip.levelForUnitTest(REAR));
             assertEquals("waiting: coolant below 60 C", rig.pane.statusStrip.textForUnitTest(REAR));
             assertTrue(rig.pane.liveActive(), "waiting never stops live tuning");
             rig.frames(lean(), 0.3);
-            assertEquals("learning", rig.pane.statusStrip.textForUnitTest(REAR), "the wait showed for its second");
+            assertEquals("2 % lean, learning", rig.pane.statusStrip.textForUnitTest(REAR),
+                "the wait showed for its second");
             rig.pane.start.doClick();
             rig.frames(lean(), 0.2);
             assertEquals(VeStatus.Level.IDLE, rig.pane.statusStrip.levelForUnitTest(REAR));
@@ -196,7 +198,7 @@ class VeAutotuneScreenTest {
                     }
                 }
                 for (int t : new int[]{REAR, FRONT}) {
-                    assertEquals("learning", rig.pane.statusStrip.textForUnitTest(t), channel);
+                    assertEquals("5 % lean, learning", rig.pane.statusStrip.textForUnitTest(t), channel);
                 }
                 rig.pane.start.doClick();
             }
@@ -375,9 +377,15 @@ class VeAutotuneScreenTest {
             rig.pane.start.doClick();
             rig.frames(lean(), 12);
             String text = rig.pane.sessionText();
-            assertTrue(text.matches("Rear: [1-9]\\d* changed, \\d+ done; Front: \\d+ changed, \\d+ done\\."), text);
+            // The rear table shows, so its counts stand under the cell box; how many changed is on the two buttons.
+            assertTrue(text.matches("Front: \\d+ done, \\d+ still off, \\d+ ride more\\."), text);
+            rig.pane.tableView.cells().invalidate();
+            rig.pane.tableView.refresh();
+            assertEquals("Rear · 1", rig.pane.tableView.cylinders[0].getText());
+            assertEquals("Front · 1", rig.pane.tableView.cylinders[1].getText());
             assertFalse(text.contains(VeAutotunePane.NOT_BURNED), text);
-            // The live line says how many cells; how many writes that took is in Details.
+            // Details says how many cells, and how many writes that took.
+            assertFalse(rig.pane.sessionArea.text().contains("changed"), rig.pane.sessionArea.text());
             assertTrue(rig.pane.liveState.getText().startsWith("Live tuning: 2 cells changed."),
                 rig.pane.liveState.getText());
             assertTrue(rig.pane.detailsText().contains("  Live tuning wrote " + rig.pane.writer.session.writes
@@ -530,7 +538,8 @@ class VeAutotuneScreenTest {
             : Math.max(VeStatusStrip.SENTENCE_LINES, row.text.reservedLines());
         assertTrue(lines.size() <= most, what + ": " + lines);
         assertFalse(lines.get(lines.size() - 1).endsWith(VeMessageArea.MORE), what + ": " + lines);
-        assertEquals(row.sentence.getText().replaceAll(" +", " "), String.join(" ", lines), what);
+        assertEquals(row.sentence.getText().replaceAll(" +", " "),
+            String.join(" ", lines).replace(VeMessageArea.NO_BREAK, ' '), what);
     }
 
     @Test

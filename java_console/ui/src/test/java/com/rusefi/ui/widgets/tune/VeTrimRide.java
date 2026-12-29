@@ -37,6 +37,8 @@ final class VeTrimRide {
     /** Else the ECU's corrections are held, as the writes hold them. */
     private final boolean closedLoop;
     private final double[] correction = new double[2];
+    /** What both widebands read against what the engine burns: leaner above 1. */
+    double reads = 1;
     private int steps;
 
     interface Body {
@@ -50,7 +52,9 @@ final class VeTrimRide {
         /** "Apply Correction" is off: the ECU keeps its trims and does not count them in the fuel. */
         TRIMS_NOT_COUNTED,
         /** The tune lets the ECU learn its trims. */
-        LEARNING
+        LEARNING,
+        /** [tag:ve_trim_other_load] A VE override: the VE runs on another load than the trims. */
+        OTHER_LOAD
     }
 
     /** A pane with this trim in every cell of the ECU and this "Leave alone within" band, both in percent. */
@@ -77,6 +81,9 @@ final class VeTrimRide {
         }
         image = VeAutotuneTestModel.suspendSettings(image, !closedLoop, true, false, 0,
             with.contains(With.LEARNING));
+        if (with.contains(With.OTHER_LOAD)) {
+            image.getContent()[138] = 2;
+        }
         Node settings = new Node();
         VeLimits.DEFAULTS.save(settings);
         settings.setProperty(VeLimits.DONE_WITHIN_KEY, String.valueOf(band));
@@ -124,7 +131,7 @@ final class VeTrimRide {
         double[] trim = new double[2];
         for (int table = 0; table < 2; table++) {
             trim[table] = applied ? rig.ecu.trims[table][row][col] : 0;
-            lambda[table] = right(table, row, col)
+            lambda[table] = reads * right(table, row, col)
                 / (ve(table, row, col) * (1 + trim[table]) * (1 + correction[table]));
             if (closedLoop && Math.abs(lambda[table] - 1) > 0.005) {
                 correction[table] = Math.max(-0.05,

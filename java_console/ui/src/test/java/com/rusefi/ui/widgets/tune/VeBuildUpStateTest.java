@@ -136,6 +136,38 @@ class VeBuildUpStateTest {
         assertEquals("Inside the band · no change", one.line());
     }
 
+    /**
+     * [tag:ve_cell_need] Under a quarter of its data such a cell reads as one without data yet, or to ride more: the
+     * line says it collects, as everywhere below that quarter. On readings nearer to the next cell, which never make
+     * this one done.
+     */
+    @Test
+    void aCellInsideItsBandSaysItCollectsUntilItHasAQuarterOfItsData() {
+        One one = new One(BAND_TWO);
+        int collecting = 0;
+        int inside = 0;
+        for (int i = 0; i < 60; i++) {
+            assertTrue(one.tune.sample(VeAutotuneTestModel.frame(METRIC, 2800, 50, 1.01, 1.01), true),
+                () -> "rejected: " + one.tune.reason);
+            one.cell = one.tune.proposal(ROW, COL);
+            if (VeTableCells.buildUp(one, 0, ROW, COL, one.cell) == VeTableCells.BuildUp.INSIDE) {
+                int percent = VeTableCells.dataPercent(one.tune, one.cell);
+                boolean listed = percent >= VeCellNeed.LISTED_PERCENT;
+                assertEquals(listed ? "Inside the band · no change" : "Collecting · data " + percent + " %", one.line());
+                assertEquals(listed, VeCellNeed.enough(one, 0, ROW, COL, one.cell), "as the To do view lists it");
+                assertEquals(0, one.fill(), 0);
+                collecting += listed ? 0 : 1;
+                inside += listed ? 1 : 0;
+            }
+        }
+        assertTrue(collecting > 0 && inside > 0, collecting + " collecting, " + inside + " inside");
+        one.cell = collecting(5.5, 1.0, 0.2);
+        assertEquals("Collecting · data 22 %", one.line());
+        assertEquals("Collecting · data 22 % · (+0.010 λ)", one.line(VeTableCells.View.ERROR));
+        one.cell = collecting(6.25, 1.0, 0.25);
+        assertEquals("Inside the band · no change", one.line());
+    }
+
     @Test
     void aCellJustChangedAndBeingCheckedShowsNoFill() {
         One one = new One(BAND_TWO);

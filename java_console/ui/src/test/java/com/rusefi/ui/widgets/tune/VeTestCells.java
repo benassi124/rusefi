@@ -11,6 +11,10 @@ final class VeTestCells implements VeTableCells.Source {
     private final VeLimits limits;
     @Nullable
     private final VeLiveSession session;
+    /** Every cell holds a touched mark. */
+    private boolean touched;
+    /** [tag:ve_after_stop] The session was stopped, and no preview started since. */
+    private boolean stopped;
 
     private VeTestCells(List<VeAutotune> tunes, VeLimits limits, @Nullable VeLiveSession session) {
         this.tunes = tunes;
@@ -23,9 +27,23 @@ final class VeTestCells implements VeTableCells.Source {
         return new VeTableCells(new VeTestCells(Arrays.asList(tunes), limits, null), () -> 0);
     }
 
+    /** Tables outside live tuning whose every cell the tab changed before: each holds a touched mark. */
+    static VeTableCells touched(VeLimits limits, VeAutotune... tunes) {
+        VeTestCells cells = new VeTestCells(Arrays.asList(tunes), limits, null);
+        cells.touched = true;
+        return new VeTableCells(cells, () -> 0);
+    }
+
     /** A live session's tables. */
     static VeTableCells of(VeLiveSession session, VeLimits limits) {
         return new VeTableCells(new VeTestCells(session.tunes, limits, session), () -> 0);
+    }
+
+    /** [tag:ve_after_stop] The same tables after the session's Stop. */
+    static VeTableCells stopped(VeLiveSession session, VeLimits limits) {
+        VeTestCells cells = new VeTestCells(session.tunes, limits, session);
+        cells.stopped = true;
+        return new VeTableCells(cells, () -> 0);
     }
 
     @Override
@@ -41,7 +59,10 @@ final class VeTestCells implements VeTableCells.Source {
     @Override
     public VeCellProposal proposal(int table, int row, int col) {
         // As the pane: what the session shows, and outside it the same rule ([tag:ve_removal_waits_for_since_write]).
-        return session != null ? session.shownProposal(table, row, col) : tunes.get(table).shownProposal(row, col);
+        if (session == null) {
+            return tunes.get(table).shownProposal(row, col);
+        }
+        return stopped ? session.stoppedProposal(table, row, col, null) : session.shownProposal(table, row, col);
     }
 
     @Override
@@ -50,8 +71,18 @@ final class VeTestCells implements VeTableCells.Source {
     }
 
     @Override
+    public VeCellMemory.Mark remembered(int table, int row, int col) {
+        return touched ? new VeCellMemory.Mark() : null;
+    }
+
+    @Override
     public boolean live() {
-        return session != null;
+        return session != null && !stopped;
+    }
+
+    @Override
+    public boolean trimsOnOtherLoad() {
+        return session != null && session.trimsOnOtherLoad(0);
     }
 
     @Override
@@ -67,6 +98,6 @@ final class VeTestCells implements VeTableCells.Source {
     /** As the pane: the share of the proposal that decides the cell while the session writes. */
     @Override
     public double dueShare(int table, int row, int col) {
-        return session != null ? session.dueShare(table, row, col) : Double.NaN;
+        return live() ? session.dueShare(table, row, col) : Double.NaN;
     }
 }

@@ -200,8 +200,8 @@ class VeWrittenCellNumbersTest {
     /** The cockpit's counts tip and the AFR error view's tip say what a just-changed cell is doing. */
     @Test
     void theTipsSayAJustChangedCellIsMeasuredAgain() {
-        assertTrue(VeCockpit.COUNTS_TIP.contains("collecting (not enough steady data yet, or just changed and being "
-            + "measured again)"), VeCockpit.COUNTS_TIP);
+        assertTrue(VeCockpit.COUNTS_TIP.contains("Ride more: not enough steady data yet, or just changed and being "
+            + "measured again. "), VeCockpit.COUNTS_TIP);
         assertTrue(VeTableView.ERROR_TIP.contains("blank until the cell has enough data, and after a change until it "
             + "has enough data since the change"), VeTableView.ERROR_TIP);
     }

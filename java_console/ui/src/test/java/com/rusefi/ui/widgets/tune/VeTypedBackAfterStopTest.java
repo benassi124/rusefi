@@ -211,9 +211,13 @@ class VeTypedBackAfterStopTest {
             assertVe(rig, 50.0, 50.0, "restored");
             assertEquals("VE cells were restored: they and the cells around them lost their data; the rest is kept.",
                 rig.pane.dataState.getText());
-            type(rig, 51);
-            assertEquals("VE cells were edited in Tuning: 9 cells around them lost their data; the rest is kept.",
-                rig.pane.dataState.getText());
+            // Typed in Tuning it is an edit, also where the value is the one Restore wrote.
+            for (double typed : new double[]{51, 50}) {
+                type(rig, typed);
+                assertVe(rig, typed, typed, "typed");
+                assertEquals("VE cells were edited in Tuning: 9 cells around them lost their data; the rest is kept.",
+                    rig.pane.dataState.getText(), "typed " + typed);
+            }
         });
     }
 

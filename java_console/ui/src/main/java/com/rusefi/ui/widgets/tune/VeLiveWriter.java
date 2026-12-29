@@ -301,11 +301,6 @@ final class VeLiveWriter {
         return expected != null && Arrays.deepEquals(session.veBytes(image), expected);
     }
 
-    /** The last write was Restore's. */
-    boolean restoredVe() {
-        return state == State.RESTORING || state == State.RESTORED;
-    }
-
     /** {@link #tick(double, DoubleSupplier, double[], String)} with one judged time for every table. */
     void tick(double now, DoubleSupplier since, double judged, @Nullable String hold) {
         tick(now, since, everyTable(judged), hold);
@@ -829,8 +824,8 @@ final class VeLiveWriter {
     }
 
     /**
-     * [tag:ve_changed_count] "Live tuning: 33 cells changed.": the cells changed are the session line's "changed"
-     * summed over the tables ({@link VeLiveSession#changedCells}), never a count of re-writes; Details has the writes.
+     * [tag:ve_changed_count] "Live tuning: 33 cells changed.": the cells changed are the numbers on the Rear and
+     * Front buttons together ({@link VeLiveSession#changedCells}), never a count of re-writes; Details has the writes.
      */
     private String running() {
         return running(session.changedCells());

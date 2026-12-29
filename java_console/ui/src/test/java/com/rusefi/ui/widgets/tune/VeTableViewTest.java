@@ -36,7 +36,10 @@ class VeTableViewTest {
         final boolean[] notChosen = new boolean[2];
 
         Fake() throws IniParsingException {
-            IniFileModel ini = VeAutotuneTestModel.ini();
+            this(VeAutotuneTestModel.ini());
+        }
+
+        Fake(IniFileModel ini) {
             tunes.add(VeOldLimits.tune(new VeAutotune(ini, VeAutotuneTestModel.image(METRIC),
                 ini.getVeAnalyzeMaps().get(0))));
             tunes.add(VeOldLimits.tune(new VeAutotune(ini, VeAutotuneTestModel.image(METRIC),
@@ -177,7 +180,7 @@ class VeTableViewTest {
         assertEquals("+120", VeTableCells.changeText(120));
     }
 
-    private static double contrast(java.awt.Color a, java.awt.Color b) {
+    static double contrast(java.awt.Color a, java.awt.Color b) {
         double x = luminance(a);
         double y = luminance(b);
         return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
@@ -450,17 +453,26 @@ class VeTableViewTest {
         return texts;
     }
 
-    private static List<String> counted(int... counts) {
-        List<String> texts = new ArrayList<>();
-        for (int i = 0; i < LOOKS.length; i++) {
-            texts.add(LOOKS[i] + " " + counts[i]);
+    /** The cells of the tables shown per look, in the legend's order. */
+    private static List<Integer> counts(VeTableView view) {
+        List<Integer> counts = new ArrayList<>();
+        for (VeCellNeed.Look look : VeCellNeed.Look.values()) {
+            counts.add(view.shownGrids().stream().mapToInt(grid -> view.cells().count(grid.index, look)).sum());
         }
-        return texts;
+        return counts;
+    }
+
+    /** The legend names all five looks and counts only the last: the cockpit counts the others. */
+    private static void assertLooks(VeTableView view, String what, Integer... counts) {
+        List<String> texts = new ArrayList<>(java.util.Arrays.asList(LOOKS));
+        texts.set(4, LOOKS[4] + " " + counts[4]);
+        assertEquals(texts, looks(view), what);
+        assertEquals(java.util.Arrays.asList(counts), counts(view), what);
     }
 
     /** [tag:ve_cell_need] */
     @Test
-    void theToDoLegendNamesAndCountsTheFiveLooks() throws Exception {
+    void theToDoLegendNamesTheFiveLooks() throws Exception {
         onEdt(() -> {
             Fake fake = new Fake();
             VeTableView view = view(fake, new Node(), new Clock());
@@ -468,13 +480,13 @@ class VeTableViewTest {
             layout(view);
             assertEquals(-1, view.shown());
             view.views.get(VeTableCells.View.TODO).doClick();
-            assertEquals(counted(0, 0, 0, 40, 0), looks(view), "all five, also at 0; both tables shown");
+            assertLooks(view, "all five, also at 0; both tables shown", 0, 0, 0, 40, 0);
             fake.feed(2000, 50, 1.1);
             fake.feed(3000, 70, 1.0);
             fake.tunes.get(REAR).setLocked(3, 4, true);
             view.cells().invalidate();
             view.refresh();
-            assertEquals(counted(2, 2, 0, 35, 1), looks(view));
+            assertLooks(view, "with data", 2, 2, 0, 35, 1);
             assertFalse(view.legend.get(VeTableCells.Mark.DONE).isVisible(), "Done stands once");
             assertTrue(view.legend.get(VeTableCells.Mark.LOCKED).isVisible(), "the other marks stay");
             assertFalse(view.changeKey.isVisible());
@@ -487,19 +499,26 @@ class VeTableViewTest {
                     assertTrue(order.indexOf(look) < order.indexOf(mark), look.getText() + " before " + mark.getText());
                 }
             }
+            String[] tips = {null, null, "Needs more steady data before it is done. A cell is listed here once it has a "
+                + "quarter of the data it needs, and with less when VE Autotune changed it or it is at high load.",
+                "Little or no steady data: less than a quarter of what the cell needs.", "Locked, in the lugging corner "
+                + "with no data, at its session limit, or its table is not being tuned."};
             for (VeCellNeed.Look look : VeCellNeed.Look.values()) {
-                assertEquals(look == VeCellNeed.Look.CANNOT ? "Locked, in the lugging corner with no data, at its "
-                    + "session limit, or its table is not being tuned." : null,
-                    view.needLegend.get(look).getToolTipText(), look.label);
+                JLabel label = view.needLegend.get(look);
+                String tip = tips[look.ordinal()];
+                // The one long text wraps; a screen reader gets the words of each without the markup.
+                assertEquals(look == VeCellNeed.Look.RIDE_MORE ? VeLiveWindow.html(tip) : tip, label.getToolTipText(),
+                    look.label);
+                assertEquals(tip, label.getAccessibleContext().getAccessibleDescription(), look.label);
             }
             view.cylinders[REAR].doClick();
             layout(view);
             view.refresh();
-            assertEquals(counted(1, 1, 0, 17, 1), looks(view), "Rear alone");
+            assertLooks(view, "Rear alone", 1, 1, 0, 17, 1);
             view.cylinders[FRONT].doClick();
             layout(view);
             view.refresh();
-            assertEquals(counted(1, 1, 0, 18, 0), looks(view), "Front alone");
+            assertLooks(view, "Front alone", 1, 1, 0, 18, 0);
             for (VeTableCells.View other : VeTableCells.View.values()) {
                 view.setView(other);
                 for (JLabel label : view.needLegend.values()) {
@@ -568,15 +587,20 @@ class VeTableViewTest {
         });
     }
 
-    /** Every mark shown with a three-digit count, as a large table in use can have it. */
+    /** Every mark shown, with a three-digit count where it has one, as a large table in use can have it. */
     private static void fillLegend(VeTableView view) {
         for (VeTableCells.Mark mark : VeTableCells.Mark.values()) {
             JLabel label = view.legend.get(mark);
-            label.setText(mark.label + " 384");
-            label.setVisible(true);
+            assertEquals(mark != VeTableCells.Mark.DONE && mark != VeTableCells.Mark.WRITTEN,
+                label.getText().matches(".* \\d+"), label.getText());
+            label.setText(label.getText().replaceAll("\\d+$", "384"));
+            label.setVisible(mark != VeTableCells.Mark.DONE || view.view() != VeTableCells.View.TODO);
         }
-        view.changedLegend.setText(VeTableView.CHANGED + " 384");
+        assertEquals(VeTableView.CHANGED, view.changedLegend.getText());
         view.changedLegend.setVisible(true);
+        JLabel cannot = view.needLegend.get(VeCellNeed.Look.CANNOT);
+        assertTrue(cannot.getText().matches(".* \\d+"), cannot.getText());
+        cannot.setText(cannot.getText().replaceAll("\\d+$", "384"));
     }
 
     private static void assertWhole(JLabel label, java.awt.Container row, int height) {
@@ -588,20 +612,29 @@ class VeTableViewTest {
     @Test
     void theButtonPushesNoMarkOutOfTheRow() throws Exception {
         onEdt(() -> {
-            VeTableView view = view(new Fake(), new Node(), new Clock());
-            view.setView(VeTableCells.View.CHANGE);
-            int width = view.choicesWidth() + view.widestLegendForUnitTest();
-            view.setSize(width, 900);
-            layout(view);
-            fillLegend(view);
-            layout(view);
-            assertEquals(0, view.legendPanel.getY(), "one row");
-            assertWhole(view.changeKey, view.legendPanel, view.legendPanel.getHeight());
-            assertWhole(view.legend.get(VeTableCells.Mark.WRITTEN), view.legendPanel, view.legendPanel.getHeight());
-            int button = view.views.get(VeTableCells.View.TODO).getPreferredSize().width;
-            int missing = view.caption.getPreferredSize().width - view.caption.getWidth();
-            assertTrue(missing > 0 && missing <= button, "the caption gives the button's width: " + missing);
-            assertButtonsWhole(view);
+            for (VeTableCells.View option : new VeTableCells.View[]{VeTableCells.View.CHANGE, VeTableCells.View.TODO}) {
+                VeTableView view = view(new Fake(), new Node(), new Clock());
+                view.setView(option);
+                int width = view.choicesWidth() + view.widestLegendForUnitTest();
+                view.setSize(width, 900);
+                layout(view);
+                fillLegend(view);
+                layout(view);
+                assertEquals(0, view.legendPanel.getY(), "one row");
+                for (java.awt.Component label : view.legendPanel.getComponents()) {
+                    if (label.isVisible()) {
+                        assertWhole((JLabel) label, view.legendPanel, view.legendPanel.getHeight());
+                    }
+                }
+                assertEquals(option == VeTableCells.View.CHANGE, view.changeKey.isVisible());
+                assertTrue(view.legend.get(VeTableCells.Mark.WRITTEN).isVisible());
+                int button = view.views.get(VeTableCells.View.TODO).getPreferredSize().width;
+                int missing = view.caption.getPreferredSize().width - view.caption.getWidth();
+                assertTrue(missing <= button, option + ": the caption gives at most the button's width: " + missing);
+                // The To do view's labels are the widest: there the caption has to give way.
+                assertTrue(missing > 0 || option == VeTableCells.View.CHANGE, option + ": " + missing);
+                assertButtonsWhole(view);
+            }
         });
     }
 
@@ -619,9 +652,6 @@ class VeTableViewTest {
             view.setSize(939, 900);
             layout(view);
             fillLegend(view);
-            for (VeCellNeed.Look look : VeCellNeed.Look.values()) {
-                view.needLegend.get(look).setText(look.label + " 384");
-            }
             layout(view);
             assertTrue(view.legendPanel.getY() > 0, "a row of its own");
             for (JLabel look : view.needLegend.values()) {
@@ -697,7 +727,8 @@ class VeTableViewTest {
             area(view, 2 * one.width + gap - 1, 2 * one.height + gap - 1);
             assertEquals(REAR, view.shown(), "the first cylinder while Both cannot fit");
             assertFalse(view.cylinders[2].isEnabled());
-            assertTrue(view.cylinders[2].getToolTipText().startsWith("Both tables do not fit readably here"),
+            assertTrue(VeHoverTextTest.read(view.cylinders[2].getToolTipText())
+                    .startsWith("Both tables do not fit readably here"),
                 view.cylinders[2].getToolTipText());
             // The choice stays: with room again both come back.
             area(view, 2 * one.width + gap, one.height);
@@ -706,7 +737,7 @@ class VeTableViewTest {
     }
 
     /** Lays the tables out in an area of exactly this size. */
-    private static void area(VeTableView view, int width, int height) {
+    static void area(VeTableView view, int width, int height) {
         view.area.setSize(width, height);
         layoutOnce(view.area);
     }
@@ -1025,8 +1056,11 @@ class VeTableViewTest {
             assertEquals(FRONT, view.shown());
             assertEquals("" + FRONT, settings.getProperty(VeTableView.CYLINDERS_KEY));
 
-            view.cylinders[2].doClick();
+            // Tables whose cells differ have no joint table in the To do view either.
+            settings = new Node();
+            view = view(otherLoads(), settings, new Clock());
             view.setSize(view.readableWidth() + 20, view.heightFor(4) + 20);
+            view.cylinders[2].doClick();
             layout(view);
             assertEquals(REAR, view.shown(), "both do not fit");
             view.showCells(cellsOf(none, some));
@@ -1040,7 +1074,32 @@ class VeTableViewTest {
             view.setSize(3000, 1000);
             layout(view);
             assertEquals(-1, view.shown(), "with room again both show");
+
+            // [tag:ve_joint_table] With it both show whatever the lists hold, and no table gives way to the other.
+            settings = new Node();
+            view = view(new Fake(), settings, new Clock());
+            view.setSize(view.readableWidth() + 20, view.heightFor(4) + 20);
+            view.cylinders[2].doClick();
+            layout(view);
+            assertEquals(REAR, view.shown(), "both do not fit in the VE view");
+            for (List<List<int[]>> cells : java.util.Arrays.asList(cellsOf(none, some), cellsOf(some, none),
+                cellsOf(none, none))) {
+                view.showCells(cells);
+                layout(view);
+                assertEquals(-1, view.shown());
+                assertTrue(view.showsJoint());
+                assertEquals(VeTableView.BOTH, settings.getProperty(VeTableView.CYLINDERS_KEY));
+                view.setView(VeTableCells.View.VE);
+                assertEquals(REAR, view.shown(), "and back as before");
+            }
         });
+    }
+
+    /** Two tables whose highest loads differ: a cell of the one is no cell of the other. */
+    private static Fake otherLoads() throws IniParsingException {
+        Fake fake = new Fake();
+        fake.tunes.get(FRONT).ve.y[3] = 95.0;
+        return fake;
     }
 
     /** [tag:ve_result_card] */
@@ -1119,7 +1178,7 @@ class VeTableViewTest {
     @Test
     void anotherTuneStartsAtItsFirstTable() throws Exception {
         onEdt(() -> {
-            VeTableView view = view(new Fake(), new Node(), new Clock());
+            VeTableView view = view(otherLoads(), new Node(), new Clock());
             view.cylinders[2].doClick();
             view.setSize(view.readableWidth() + 20, view.heightFor(4) + 20);
             layout(view);
@@ -1129,6 +1188,14 @@ class VeTableViewTest {
             Fake one = new Fake();
             one.tunes.remove(FRONT);
             view.setSource(one);
+            layout(view);
+            assertEquals(REAR, view.shown());
+            // [tag:ve_joint_table] The same from the joint table.
+            view.setSource(new Fake());
+            layout(view);
+            assertTrue(view.showsJoint());
+            view.setSource(one);
+            assertFalse(view.showsJoint());
             layout(view);
             assertEquals(REAR, view.shown());
         });

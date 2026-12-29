@@ -578,14 +578,25 @@ final class VeLiveSession {
      * last. The operator's limits count as they are set, and no session limit: the next Start begins a new one. A
      * removal that waits for the readings since the cell's last write is shown as in {@link #shownProposal}. Display
      * only; it decides nothing, and Apply's plan is another one ({@link VeAutotune#shownProposal}).
+     * @param newer the table's trims of a read newer than its own ones, or null for none
      */
-    VeCellProposal stoppedProposal(int table, int row, int col) {
+    VeCellProposal stoppedProposal(int table, int row, int col, @Nullable double[][] newer) {
         VeAutotune tune = tunes.get(table);
         VeCellProposal cell = tune.proposal(row, col, 0, tune.isLocked(row, col), false);
         if (cell.newVe < cell.oldVe) {
-            cell = floor(table, row, col, cell, tune.trims() != null ? tune.trims() : trimRead[table], tune.limits(), false);
+            cell = floor(table, row, col, cell, newer != null ? newer : lastTrims(table), tune.limits(), false);
         }
         return cell.waitsForTrims() ? cell : tune.heldForReadingsSinceWrite(row, col, cell, tune.limits());
+    }
+
+    /**
+     * [tag:ve_after_stop] The table's own trims as they were read last; while they are read again and after a read that
+     * failed, the ones from before that ({@link #trimsRead}). Null where none are known.
+     */
+    @Nullable
+    double[][] lastTrims(int table) {
+        VeAutotune tune = tunes.get(table);
+        return tune.hasTrims() ? tune.trims() : trimRead[table];
     }
 
     /** The proposal's weight against {@link #dueWeight}. */
@@ -1300,6 +1311,16 @@ final class VeLiveSession {
         return limitCells;
     }
 
+    /** "Rear: 12 cells changed, largest +8.0 %, 2 at the session limit of +50 % / -50 % per session". */
+    static String changedText(String name, int changed, double largest, int atLimit, VeLimits limits) {
+        String line = changed == 0 ? name + ": no cell changed"
+            : String.format(Locale.ROOT, "%s: %d %s changed, largest %+.1f %%", name, changed,
+            changed == 1 ? "cell" : "cells", largest * 100);
+        // words-6: no bracket inside a bracket.
+        return atLimit == 0 ? line : line + String.format(Locale.ROOT, ", %d at the session limit of %s", atLimit,
+            limits.sessionText());
+    }
+
     /** Per table: cells whose fuel differs from Start, the largest change, and cells at a session limit. */
     List<String> summary() {
         List<String> lines = new ArrayList<>();
@@ -1326,13 +1347,7 @@ final class VeLiveSession {
                 }
             }
             String name = VeTableView.cylinderName(tune.ve.title);
-            String line = changed == 0 ? name + ": no cell changed"
-                : String.format(Locale.ROOT, "%s: %d %s changed, largest %+.1f %%", name, changed,
-                changed == 1 ? "cell" : "cells", largest * 100);
-            if (limit > 0) {
-                // words-6: no bracket inside a bracket.
-                line += String.format(Locale.ROOT, ", %d at the session limit of %s", limit, limits.sessionText());
-            }
+            String line = changedText(name, changed, largest, limit, limits);
             int heldByTrim = held(t, true);
             if (heldByTrim > 0) {
                 line += String.format(Locale.ROOT, ", %d held by the ECU's trims", heldByTrim);

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static com.rusefi.ui.widgets.tune.VeAutotuneTestModel.frame;
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +39,12 @@ class VeCellNeedTest {
         boolean live;
         boolean notChosen;
         RuntimeException failure;
+        /** The fuel change since Start of every cell, as a fraction. */
+        double changed;
+        /** Every cell holds a touched mark. */
+        boolean touched;
+        /** What every cell offers; null where asking for it is an error. */
+        VeCellProposal offered;
 
         One(VeLimits limits) {
             this(limits, VeAutotuneTestModel.image(METRIC));
@@ -65,12 +72,20 @@ class VeCellNeedTest {
 
         @Override
         public VeCellProposal proposal(int table, int row, int col) {
-            throw new AssertionError("the classifier asks for no proposal");
+            if (offered == null) {
+                throw new AssertionError("the classifier asks for no proposal");
+            }
+            return offered;
         }
 
         @Override
         public double sinceStart(int table, int row, int col) {
-            return live ? 0 : Double.NaN;
+            return live ? changed : Double.NaN;
+        }
+
+        @Override
+        public VeCellMemory.Mark remembered(int table, int row, int col) {
+            return touched ? new VeCellMemory.Mark() : null;
         }
 
         @Override
@@ -97,7 +112,7 @@ class VeCellNeedTest {
         }
 
         VeCellNeed need(int row, VeCellProposal cell) {
-            return VeCellNeed.of(this, 0, row, COL, cell);
+            return VeCellNeed.of(this, 0, row, COL, cell, VeCellNeed.enough(this, 0, row, COL, cell));
         }
 
         VeCellNeed need(VeCellProposal cell) {
@@ -106,7 +121,8 @@ class VeCellNeedTest {
 
         /** The look of a cell of the table as it is, with its own proposal. */
         VeCellNeed real(int row, int col) {
-            return VeCellNeed.of(this, 0, row, col, tune.proposal(row, col));
+            VeCellProposal cell = tune.proposal(row, col);
+            return VeCellNeed.of(this, 0, row, col, cell, VeCellNeed.enough(this, 0, row, col, cell));
         }
     }
 
@@ -265,6 +281,164 @@ class VeCellNeedTest {
         One one = new One(BAND_TWO);
         assertLook(VeCellNeed.Look.RIDE_MORE, one.need(cell(VeCellProposal.Status.LOW_DATA, LITTLE, 12, 50)),
             "no number yet");
+    }
+
+    /** Under a quarter of the data the change needs (10 samples from 3 % off, else 25) a cell reads as without data. */
+    @Test
+    void aBrushedCellIsNoDataYet() {
+        VeCellProposal.Status low = VeCellProposal.Status.LOW_DATA;
+        One one = new One(BAND_FIVE);
+        for (boolean live : new boolean[]{false, true}) {
+            one.live = live;
+            assertLook(VeCellNeed.Look.NO_DATA, one.need(cell(low, 0.1, Double.NaN, 50)), "hardly any");
+            assertLook(VeCellNeed.Look.NO_DATA, one.need(cell(low, 2.4, 12, 50)), "24 % of 10");
+            assertLook(VeCellNeed.Look.RIDE_MORE, one.need(cell(low, 2.5, 12, 50)), "25 % of 10");
+            assertLook(VeCellNeed.Look.NO_DATA, one.need(cell(low, 6.2, 1, 50)), "24 % of 25");
+            assertLook(VeCellNeed.Look.RIDE_MORE, one.need(cell(low, 6.25, 1, 50)), "25 % of 25");
+            assertSame(VeCellNeed.NONE, one.need(cell(low, 2.4, 12, 50)), "one object each");
+        }
+    }
+
+    /** A number outside the band counts however little data it rests on. */
+    @Test
+    void aBrushedCellOutsideItsBandCounts() {
+        One two = new One(BAND_TWO);
+        VeCellProposal off = cell(VeCellProposal.Status.LOW_DATA, VeAutotune.MIN_WEIGHT, 2.5, 50);
+        assertFalse(VeCellNeed.enough(two, 0, ROW, COL, off), "20 % of its data");
+        assertLook(VeCellNeed.Look.STILL_OFF, two.need(off), "2.5 % off at band 2");
+        assertLook(VeCellNeed.Look.NO_DATA, new One(BAND_FIVE).need(off), "and inside a band of 5");
+    }
+
+    /** Once the tab changed the cell, in this session or before, it counts. */
+    @Test
+    void aBrushedCellTheTabChangedCounts() {
+        One one = new One(BAND_FIVE);
+        VeCellProposal little = cell(VeCellProposal.Status.LOW_DATA, 1, Double.NaN, 50);
+        assertLook(VeCellNeed.Look.NO_DATA, one.need(little), "never changed");
+        one.touched = true;
+        assertLook(VeCellNeed.Look.RIDE_MORE, one.need(little), "touched before");
+        one.touched = false;
+        one.live = true;
+        assertLook(VeCellNeed.Look.NO_DATA, one.need(little), "a session that did not change it");
+        for (double changed : new double[]{0.012, -0.012}) {
+            one.changed = changed;
+            assertLook(VeCellNeed.Look.RIDE_MORE, one.need(little), "changed since Start by " + changed);
+        }
+    }
+
+    /** The rows where a lean reading is warned of, as Done's narrow band goes by, whatever the setting says. */
+    @Test
+    void aBrushedHighLoadCellCounts() {
+        VeCellProposal little = cell(VeCellProposal.Status.LOW_DATA, 1, Double.NaN, 50);
+        One one = new One(BAND_FIVE);
+        assertLook(VeCellNeed.Look.RIDE_MORE, one.need(WARNING_ROW, little), "90 kPa");
+        VeLimits raised = BAND_FIVE.withHighLoadKpa(95);
+        one.limit(raised);
+        assertFalse(one.tune.highLoadRows(raised)[WARNING_ROW], "its change limits start higher");
+        assertTrue(one.tune.guardedRows(raised)[WARNING_ROW]);
+        assertLook(VeCellNeed.Look.RIDE_MORE, one.need(WARNING_ROW, little), "90 kPa, high load set to start at 95");
+        assertLook(VeCellNeed.Look.NO_DATA, one.need(ROW, little), "50 kPa");
+        assertLook(VeCellNeed.Look.NO_DATA, one.need(WARNING_ROW, cell(VeCellProposal.Status.NO_DATA, 0, Double.NaN,
+            50)), "a high-load cell without any data");
+    }
+
+    private static VeTableCells.Table taken(VeTableCells cells) {
+        cells.invalidate();
+        cells.refresh((table, row, col) -> { });
+        return cells.tables[0];
+    }
+
+    /** A cell that reads as without data shows no data circle either; the box goes on saying how much there is. */
+    @Test
+    void aBrushedCellShowsNoDataCircle() {
+        One one = new One(BAND_FIVE);
+        one.offered = cell(VeCellProposal.Status.LOW_DATA, 2.4, 12, 50);
+        VeTableCells.Table table = taken(new VeTableCells(one, () -> 0));
+        assertSame(VeCellNeed.NONE, table.need[ROW][COL]);
+        assertFalse(table.builds[ROW][COL], "no circle");
+        assertEquals(0, table.fill[ROW][COL], 0);
+        assertTrue(table.builds[WARNING_ROW][COL], "a high-load cell keeps its empty circle");
+        assertEquals("Collecting · data 24 %", VeCockpit.detail(one, 0, ROW, COL, VeTableCells.View.VE));
+        assertEquals(VeCockpit.COLLECTING, VeCockpit.cellStatus(one, 0, ROW, COL).text);
+        one.offered = cell(VeCellProposal.Status.LOW_DATA, 2.5, 12, 50);
+        table = taken(new VeTableCells(one, () -> 0));
+        assertTrue(table.builds[ROW][COL]);
+        assertEquals(0.25, table.fill[ROW][COL], 0);
+    }
+
+    /**
+     * What a cell needs follows its estimate (10 samples from 3 % off, else 25), so near 3 % the same data is now over
+     * a quarter, now under it. A cell that counted goes on counting until its data starts again.
+     */
+    @Test
+    void aCellThatCountedDoesNotFlipBackWhileItsDataLasts() throws IniParsingException {
+        One one = new One(BAND_FIVE);
+        VeCellProposal over = cell(VeCellProposal.Status.LOW_DATA, 4, 3.1, 50);
+        VeCellProposal under = cell(VeCellProposal.Status.LOW_DATA, 4, 2.9, 50);
+        VeAutotuneTestModel.feed(one.tune, frame(METRIC, 2000, 50, 1.03, 1.03), 4);
+        VeTableCells cells = new VeTableCells(one, () -> 0);
+        one.offered = under;
+        assertEquals(VeCellNeed.Look.NO_DATA, taken(cells).need[ROW][COL].look, "16 %");
+        assertEquals(VeCellNeed.Look.NO_DATA, cells.need(0, ROW, COL, under).look);
+        one.offered = over;
+        assertEquals(VeCellNeed.Look.RIDE_MORE, taken(cells).need[ROW][COL].look, "40 %");
+        for (int i = 0; i < 3; i++) {
+            one.offered = i % 2 == 0 ? under : over;
+            assertEquals(VeCellNeed.Look.RIDE_MORE, taken(cells).need[ROW][COL].look, "it counted, look " + i);
+            assertEquals(VeCellNeed.Look.RIDE_MORE, cells.need(0, ROW, COL, one.offered).look, "so do the counts");
+            assertTrue(cells.tables[0].builds[ROW][COL], "and its circle stays");
+        }
+        // The data starts again: a hand edit of the cell clears it.
+        ConfigurationImage edited = VeAutotuneTestModel.image(METRIC);
+        one.tune.writeVe(edited, ROW, COL, 58);
+        assertTrue(one.tune.handEdited(edited) > 0);
+        one.offered = under;
+        assertEquals(VeCellNeed.Look.NO_DATA, cells.need(0, ROW, COL, under).look, "before the table looks again");
+        assertEquals(VeCellNeed.Look.NO_DATA, taken(cells).need[ROW][COL].look, "its data started again");
+    }
+
+    /**
+     * A written cell keeps data and has no reading since the write: 0 seconds, as after its data was cleared. Once it is,
+     * the first reading is one of riding past.
+     */
+    @Test
+    void aClearedCellIsNotRememberedAsHavingData() throws IniParsingException {
+        One one = new One(BAND_FIVE);
+        VeAutotuneTestModel.feed(one.tune, frame(METRIC, 2000, 50, 1.03, 1.03), VeAutotuneTestModel.FULL_FRAMES);
+        ConfigurationImage written = VeAutotuneTestModel.image(METRIC);
+        one.tune.writeVe(written, ROW, COL, 51.5);
+        assertEquals(1, one.tune.reloadVe(written, 100).size());
+        VeTableCells cells = new VeTableCells(one, () -> 0);
+        one.offered = one.tune.proposal(ROW, COL);
+        assertTrue(one.offered.weight > 0);
+        assertEquals(0, one.tune.secondsSinceChange(ROW, COL), 0);
+        assertEquals(VeCellNeed.Look.RIDE_MORE, taken(cells).need[ROW][COL].look, "the data it kept");
+        assertEquals(VeCellNeed.Look.RIDE_MORE, taken(cells).need[ROW][COL].look, "and at the next look");
+
+        // Restore starting VE: the cell's data goes with the value.
+        assertEquals(1, one.tune.reloadVe(VeAutotuneTestModel.image(METRIC), 200, false).size());
+        one.offered = one.tune.proposal(ROW, COL);
+        assertEquals(0, one.offered.weight, 0);
+        assertEquals(VeCellNeed.Look.NO_DATA, taken(cells).need[ROW][COL].look);
+        Map<String, Double> reading = frame(METRIC, 2000, 50, 1.03, 1.03);
+        assertTrue(one.tune.learn(reading, 1.03, 1.03, null, null, false, true, VeAutotune.NOMINAL_FRAME_SECONDS, 201),
+            () -> "rejected: " + one.tune.reason);
+        one.offered = one.tune.proposal(ROW, COL);
+        assertTrue(one.offered.weight > 0);
+        assertEquals(VeCellNeed.Look.NO_DATA, cells.need(0, ROW, COL, one.offered).look, "the counts");
+        assertEquals(VeCellNeed.Look.NO_DATA, taken(cells).need[ROW][COL].look, "one reading");
+        assertFalse(cells.tables[0].builds[ROW][COL], "no circle");
+    }
+
+    /** The same for a number that comes back inside the band while the data is still under a quarter. */
+    @Test
+    void aCellThatWasStillOffDoesNotTurnBlank() {
+        One one = new One(BAND_TWO);
+        VeTableCells cells = new VeTableCells(one, () -> 0);
+        one.offered = cell(VeCellProposal.Status.LOW_DATA, 5.5, 2.1, 50);
+        assertEquals(VeCellNeed.Look.STILL_OFF, taken(cells).need[ROW][COL].look, "22 % of its data");
+        one.offered = cell(VeCellProposal.Status.LOW_DATA, 5.5, 1.9, 50);
+        assertEquals(VeCellNeed.Look.RIDE_MORE, taken(cells).need[ROW][COL].look);
     }
 
     @Test

@@ -232,6 +232,11 @@ final class VeAutotune {
     private final double[][] changedAt;
     /** Cells whose data a write or a hand edit cleared since this tune was read ({@link #dataCleared}); Apply too. */
     private final boolean[][] dataCleared;
+    /**
+     * [tag:ve_locked_fit] Per locked cell the VE that fitted its readings when a hand edit cleared them, times 1 + the
+     * trim the ECU had there, for the operator who types it in; NaN for none. Display only.
+     */
+    private final double[][] fitBeforeEdit;
     /** Cells edited outside VE Autotune that the ECU may not run yet. */
     private final List<int[]> edited = new ArrayList<>();
     /** Where and since when the operating point holds still, and its average; NaN before the first point. */
@@ -282,6 +287,10 @@ final class VeAutotune {
         fuelRatio = new double[ve.y.length][ve.x.length];
         changedAt = new double[ve.y.length][ve.x.length];
         dataCleared = new boolean[ve.y.length][ve.x.length];
+        fitBeforeEdit = new double[ve.y.length][ve.x.length];
+        for (double[] row : fitBeforeEdit) {
+            java.util.Arrays.fill(row, Double.NaN);
+        }
         for (int row = 0; row < ve.y.length; row++) {
             Arrays.fill(lastData[row], Double.NaN);
             Arrays.fill(leanLastData[row], Double.NaN);
@@ -1591,7 +1600,12 @@ final class VeAutotune {
         return trims == null ? 0 : trims[row][col];
     }
 
-    /** The ECU's learned trims as they were read and fit this table ({@link #setTrims}), per cell as fractions, or null. */
+    /** The ECU's learned trims were read and fit this table ({@link #setTrims}); without them {@link #trim} says 0. */
+    boolean hasTrims() {
+        return trims != null;
+    }
+
+    /** The trims {@link #hasTrims} tells of, per cell as fractions. */
     @Nullable
     double[][] trims() {
         return trims;
@@ -1624,6 +1638,9 @@ final class VeAutotune {
     /** A locked cell keeps the fuel it gets now, whatever the data says. */
     void setLocked(int row, int col, boolean lock) {
         locked[row][col] = lock;
+        if (!lock) {
+            fitBeforeEdit[row][col] = Double.NaN;
+        }
         updates++;
     }
 
@@ -1913,6 +1930,16 @@ final class VeAutotune {
         return within;
     }
 
+    /** {@link #doneWithin} for the row nearest to a frame's load; NaN without a load. For display only. */
+    double doneWithinAt(Map<String, Double> frame, double need, VeLimits limits) {
+        double y = ve.yValue(frame);
+        if (!Double.isFinite(y)) {
+            return Double.NaN;
+        }
+        TableRebin.Bin row = TableRebin.bin(y, ve.y);
+        return doneWithin(row.fraction < 0.5 ? row.index : row.index + 1, need, limits);
+    }
+
     /** Largest relative increase of one update for a cell in this row, with this table's {@link #limits}. */
     double maxStepUp(int row) {
         return limits.maxStepUp(highLoad[row]);
@@ -1987,6 +2014,103 @@ final class VeAutotune {
             value += grid;
         }
         return value;
+    }
+
+    /** [tag:ve_locked_fit] What a locked cell reads and the VE that would fit it ({@link #lockedFit}). */
+    static final class LockedFit {
+        /** Below this, in percent, a reading counts as on target. */
+        static final double ON_TARGET_PERCENT = 0.05;
+        /** What the cell's readings are off their target with the ECU's trims as they are, in percent, + lean. */
+        final double reads;
+        /** [tag:ve_range_edge] {@link VeCellStatistics.Summary#edge} of those readings. */
+        final int edge;
+        /** The VE that brings the readings to the target while the trims stay as they are; NaN where none follows. */
+        final double ve;
+
+        private LockedFit(double reads, int edge, double ve) {
+            this.reads = reads;
+            this.edge = edge;
+            this.ve = ve;
+        }
+    }
+
+    /**
+     * [tag:ve_locked_fit] For an operator who types the VE of a locked cell in by hand, which clears no trim: what the
+     * wideband reads against the target with the trim the ECU has in the cell now, and the VE that brings it there while
+     * that trim stays. With F the measured need (the true VE over the one in the table) and T the trim that is
+     * F / (1 + T) - 1, and the VE x F / (1 + T) on the table's grid and inside its bounds. So the VE never leans a cell
+     * that reads on target or lean, and a closed loop has nothing left to learn there. A VE with the trim counted in
+     * would run off by the trim. Rounding aside, without trims it is the VE a write sets in the same cell unlocked.
+     *
+     * <p>The readings are those of the AFR error view's number ({@link VeTableCells#error(VeAutotune, int, int,
+     * VeCellProposal)}). In a row where lean readings are warned of, the data that ask for more fuel than those, enough
+     * for a write to add it, count instead: the ones learned although flagged ([tag:ve_reversion_adds_fuel]) and what a
+     * written cell kept ([tag:ve_kept_data_never_holds_fuel]).
+     *
+     * <p>No VE where the reading is only a "more than" ([tag:ve_range_edge]), where a cell that does not read lean is
+     * held for exhaust reversion, and where fuel next to it explains a rich reading ([tag:ve_flagged_fuel_excess]).
+     * Display only: it asks for no proposal, so it moves no done hold.
+     * @param trim the trim the ECU has in the cell now, as a fraction
+     * @return null where the readings are too few to say
+     */
+    @Nullable
+    LockedFit lockedFit(int row, int col, double trim, VeLimits limits) {
+        boolean written = stats.keepsWrittenData(row, col);
+        VeCellStatistics.Summary all = stats.summary(row, col);
+        VeCellStatistics.Summary data = written ? stats.freshSummary(row, col) : all;
+        if (written && !(data.weight >= MIN_WEIGHT)) {
+            return null;
+        }
+        if (guardedRows(limits)[row]) {
+            data = moreFuel(data, all, row, trim, limits);
+            if (addsFuelThroughReversion(row, limits)) {
+                data = moreFuel(data, leanStats.summary(row, col), row, trim, limits);
+                data = moreFuel(data, leanStats.freshSummary(row, col), row, trim, limits);
+            }
+        }
+        if (!(data.weight >= MIN_WEIGHT) || !Double.isFinite(data.factor)) {
+            return null;
+        }
+        double need = data.factor / (1 + trim);
+        double reads = (need - 1) * 100;
+        double old = ve.values[row][col];
+        boolean fits = data.edge() == 0 && old > 0;
+        if (reads < LockedFit.ON_TARGET_PERCENT && all.reversionShare() >= VeReversionGate.CELL_HOLD_SHARE) {
+            fits = false;
+        }
+        if (reads < 0) {
+            need *= 1 + flaggedExcess(row, col);
+            fits &= need < 1;
+        }
+        return new LockedFit(reads, data.edge(), fits ? inBounds(old * need, old) : Double.NaN);
+    }
+
+    /** The other data where a write would add fuel on them and more than on these, else these. */
+    private VeCellStatistics.Summary moreFuel(VeCellStatistics.Summary data, VeCellStatistics.Summary other, int row,
+                                              double trim, VeLimits limits) {
+        double need = other.factor / (1 + trim) - 1;
+        boolean adds = other.weight >= MIN_WEIGHT && need > 0 && need >= doneWithin(row, need, limits);
+        return adds && !(data.weight >= MIN_WEIGHT && data.factor >= other.factor) ? other : data;
+    }
+
+    /** A VE on the table's grid and inside its bounds, which a cell outside them widens to itself. */
+    private double inBounds(double value, double old) {
+        return Math.max(Math.min(min, old), Math.min(Math.max(max, old), onGrid(value)));
+    }
+
+    /**
+     * The VE that fit the cell's readings before a hand edit cleared them, with this trim in the ECU; NaN for none.
+     */
+    double fitBeforeEdit(int row, int col, double trim) {
+        return inBounds(fitBeforeEdit[row][col] / (1 + trim), ve.values[row][col]);
+    }
+
+    /**
+     * [tag:ve_locked_fit] A hand edit is about to clear the cell's readings, which this VE fits while the ECU has this
+     * trim; NaN for none.
+     */
+    void keepFit(int row, int col, double fits, double trim) {
+        fitBeforeEdit[row][col] = fits * (1 + trim);
     }
 
     /**
@@ -2193,6 +2317,8 @@ final class VeAutotune {
         final String title;
         final String xChannel;
         final String yChannel;
+        /** [tag:ve_joint_table] The ECU channel {@link #yChannel} shows ({@link VeMapChannels#shownChannel}). */
+        private final String loadChannel;
         final Double[] x;
         final Double[] y;
         final Double[][] values;
@@ -2214,6 +2340,7 @@ final class VeAutotune {
             title = table.getTitle();
             xChannel = table.getXBinsChannel();
             yChannel = table.getYBinsChannel();
+            loadChannel = VeMapChannels.shownChannel(ini, yChannel);
             x = axis(ini, image, table.getXBinsConstant());
             y = axis(ini, image, table.getYBinsConstant());
             xScale = channelScale(ini, image, table.getXBinsConstant(), xChannel);
@@ -2226,6 +2353,12 @@ final class VeAutotune {
             if (values.length != y.length || values[0].length != x.length) {
                 throw new IllegalArgumentException("Table dimensions differ from axes for " + name);
             }
+        }
+
+        /** [tag:ve_joint_table] The same breakpoints, in the same units, of the same RPM and load channels. */
+        boolean sameCells(Grid other) {
+            return Arrays.equals(x, other.x) && Arrays.equals(y, other.y) && yRatio == other.yRatio
+                && xChannel.equals(other.xChannel) && loadChannel.equals(other.loadChannel);
         }
 
         double xValue(Map<String, Double> frame) {

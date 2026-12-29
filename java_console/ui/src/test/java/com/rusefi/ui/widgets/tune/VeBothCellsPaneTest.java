@@ -232,6 +232,22 @@ class VeBothCellsPaneTest {
         assertTrue(box.detail.startsWith(detail), box.detail);
     }
 
+    /** [tag:ve_locked_fit] The other's half says that its cell is locked; the VE that fits is for that cell's box. */
+    @Test
+    void theOthersHalfOfALockedCellSaysLocked() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            VeAutotuneLivePaneTest.Rig rig = rig();
+            rig.pane.tunesForUnitTest().get(FRONT).setLocked(ROW, COL, true);
+            start(rig, at(1.0, 1.12));
+            until(rig, () -> at(1.0, 1.12), () -> status(rig, REAR).equals(VeCockpit.DONE), 10);
+            assertEquals("Reads 12.0 % lean · VE " + VeTableCells.veText(VeAutotuneTestModel.FRONT_VE * 1.12)
+                + " would fit", VeCockpit.detail(rig.pane.tableView.cells().source(), FRONT, ROW, COL,
+                VeTableCells.View.VE));
+            assertBox(NOT_DONE, VeStatus.Level.IDLE, "Front: Locked", box(rig));
+            assertEquals("Front: Locked", box(rig).detail);
+        });
+    }
+
     /** Rear alone is on screen, at a size where Both does not fit. */
     @Test
     void rearAloneHoldsForTheFront() throws Exception {

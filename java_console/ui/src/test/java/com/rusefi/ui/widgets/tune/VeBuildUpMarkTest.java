@@ -116,16 +116,26 @@ class VeBuildUpMarkTest {
 
     /**
      * [tag:ve_fill_mark] A cell toward which a change builds with less than a quarter of its data shows the empty outline
-     * of the mark, so it can be told from a cell where nothing builds.
+     * of the mark, so it can be told from a cell where nothing builds. At light load that is a cell the tab changed:
+     * another one is listed as "No data yet" ([tag:ve_cell_need]) and shows no mark.
      */
     @Test
     void aBuildingCellUnderAQuarterOfItsDataShowsTheEmptyOutline() throws IniParsingException {
         VeAutotune tune = rear();
         feed(tune, 2000, 50, 1.04, 2);
+        assertTrue(tune.sample(frame(METRIC, 2000, 90, 1.04, 1.04), true, VeAutotune.NOMINAL_FRAME_SECONDS / 2));
+        assertTrue(tune.proposal(1, 1).weight > 0);
+        assertTrue(tune.proposal(3, 1).weight > 0);
         VeTableCells.Table table = taken(VeTestCells.of(VeOldLimits.LIMITS, tune));
+        assertEquals(0, table.fill[3][1], 0, "under a quarter of its data");
+        assertTrue(table.builds[3][1], "a change builds toward it, at high load");
         assertEquals(0, table.fill[1][1], 0, "under a quarter of its data");
-        assertTrue(table.builds[1][1], "a change builds toward it");
+        assertFalse(table.builds[1][1], "at light load it is a cell without data");
         assertFalse(table.builds[0][0], "no data: nothing builds");
+        table = taken(VeTestCells.touched(VeOldLimits.LIMITS, tune));
+        assertEquals(0, table.fill[1][1], 0, "under a quarter of its data");
+        assertTrue(table.builds[1][1], "a change builds toward a cell the tab changed before");
+        assertFalse(table.builds[0][0], "touched, and no data: nothing builds");
         Dimension size = new Dimension(44, 24);
         VeCellMarks.Ink ink = new VeCellMarks.Ink(size.width, size.height, size.width);
         int side = VeCellMarks.shape(size.width, size.height, ink, 1);

@@ -193,7 +193,7 @@ class VeWordingTest {
         });
     }
 
-    /** W4: after Stop the session's result comes first, the cells' state second, in the box's words. */
+    /** W4: after Stop the session's result comes first, the cells' state second, in the To do view's words. */
     @Test
     void afterStopTheResultComesFirstAndTheCellsStateSecond() throws Exception, IniParsingException {
         IniFileModel ini = VeAutotuneTestModel.ini();
@@ -205,11 +205,12 @@ class VeWordingTest {
             rig.pane.start.doClick();
             assertTrue(rig.pane.liveState.getText().startsWith("Stopped. This session: Rear: "),
                 rig.pane.liveState.getText());
+            // The result card has the counts until it closes; then the line has those of the table that does not show.
+            assertEquals(" ", rig.pane.sessionLine.getText());
+            rig.pane.resultCard.ok.doClick();
             String now = rig.pane.sessionLine.getText();
-            assertTrue(now.startsWith("Now: Rear: "), now);
             // words-4: "done", as the box ("Done - move on") and the legend say it.
-            assertTrue(now.contains(" done, ") && now.contains(" checking, ")
-                && now.contains(" collecting"), now);
+            assertTrue(now.matches("Now: Front: \\d+ done, \\d+ still off, \\d+ ride more, \\d+ no data yet\\."), now);
             // Together below the table, the result first.
             String area = rig.pane.sessionArea.text();
             assertTrue(area.startsWith("Stopped. This session: "), area);

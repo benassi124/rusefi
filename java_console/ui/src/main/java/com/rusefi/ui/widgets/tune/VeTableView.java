@@ -11,6 +11,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -23,8 +24,10 @@ import java.util.function.LongSupplier;
  * VE Autotune's tables: which cylinder (Rear, Front or Both), which view (VE, Change %, AFR error, Data, To do), a legend of the cell
  * marks with their counts, and locking of cells. Both cylinders sit side by side when every value stays readable,
  * one above the other when the height allows it, and otherwise Both is unavailable and says why. The choices are
- * saved with the pane's settings. Locks are kept per table until the console closes or {@link #forgetLocks} (an ECU
- * with another tune or other firmware); they act at once, also while live tuning writes.
+ * saved with the pane's settings. [tag:ve_joint_table] In the To do view one joint table stands for both cylinders where
+ * two do not fit, so there Both is always available for two tables whose cells are alike. Locks are kept per table until
+ * the console closes or {@link #forgetLocks} (an ECU with another tune or other firmware); they act at once, also while
+ * live tuning writes.
  */
 final class VeTableView extends JPanel {
     /** The Data view's tooltip: whose data its seconds count. */
@@ -41,6 +44,9 @@ final class VeTableView extends JPanel {
     @Nullable
     private VeTableCells cells;
     final List<VeCellGrid> grids = new ArrayList<>();
+    /** [tag:ve_joint_table] One table for both cylinders, never one of {@link #grids}; null where their cells differ. */
+    @Nullable
+    VeCellGrid joint;
     /** Locked cells per VE field, kept across a new set of tables of the same tune. */
     private final Map<String, boolean[][]> locks = new HashMap<>();
     final JToggleButton[] cylinders = {segment("Rear"), segment("Front"),
@@ -48,7 +54,19 @@ final class VeTableView extends JPanel {
     private final SegmentedControl cylinderSwitch = new SegmentedControl(cylinders);
     final Map<VeTableCells.View, JToggleButton> views = new EnumMap<>(VeTableCells.View.class);
     /** What the values of the view mean, with their unit. */
-    final JLabel caption = new JLabel();
+    final JLabel caption = new JLabel() {
+        /** [tag:ve_joint_table] As wide with the joint table as with two, so that which one shows moves no table. */
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension size = super.getPreferredSize();
+            if (joint != null && view == VeTableCells.View.TODO) {
+                FontMetrics metrics = getFontMetrics(getFont());
+                size.width += Math.max(metrics.stringWidth(JOINT_CAPTION), metrics.stringWidth(TO_DO_CAPTION))
+                    - metrics.stringWidth(getText());
+            }
+            return size;
+        }
+    };
     final Action lock = new AbstractAction("Lock cells") {
         @Override
         public void actionPerformed(ActionEvent e) {
@@ -88,17 +106,28 @@ final class VeTableView extends JPanel {
     VeLiveWindow.Confirm clearConfirm = (parent, text) -> JOptionPane.showConfirmDialog(parent, text, CLEAR_MARKS,
         JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION;
     final Map<VeTableCells.Mark, JLabel> legend = new EnumMap<>(VeTableCells.Mark.class);
-    /** The legend of the thin frame that stays on every cell whose fuel changed since Start. */
-    final JLabel changedLegend = new JLabel(CHANGED + " 0", VeCellMarks.changedIcon(), SwingConstants.LEADING);
+    /**
+     * The legend of the thin frame of a cell whose fuel changed since Start. The Rear and Front buttons have the number,
+     * the done cells among them too; a tune with one VE table has no such buttons, so the number stands here.
+     */
+    final JLabel changedLegend = new LegendLabel(CHANGED, VeCellMarks.changedIcon());
     /** The Change % view's two-sided scale: "Less fuel", the colours from orange through 0 to blue, "more fuel". */
-    final JLabel changeKey = new JLabel(LESS_FUEL, new ScaleIcon(), SwingConstants.LEADING);
+    final JLabel changeKey = new LegendLabel(LESS_FUEL, new ScaleIcon());
     static final String CHANGED = "Changed";
-    /** [tag:ve_cell_need] The To do view's five looks with their counts, in place of the scale's key. */
+    /** [tag:ve_cell_need] The To do view's five looks, in place of the scale's key; the cockpit counts the cells. */
     final Map<VeCellNeed.Look, JLabel> needLegend = new EnumMap<>(VeCellNeed.Look.class);
-    /** The one tooltip of {@link #needLegend}: why a cell is hatched. */
+    /** From when a cell is listed as one to ride more, of the tooltips of {@link #needLegend}. */
+    static final String RIDE_MORE_TIP = "Needs more steady data before it is done. A cell is listed here once it has a "
+        + "quarter of the data it needs, and with less when VE Autotune changed it or it is at high load.";
+    static final String NO_DATA_TIP = "Little or no steady data: less than a quarter of what the cell needs.";
+    /** Why a cell is hatched. */
     static final String CANNOT_TIP = "Locked, in the lugging corner with no data, at its session limit, or its table "
         + "is not being tuned.";
-    final JPanel legendPanel = new JPanel(new WrapLayout(FlowLayout.TRAILING, 10, 0));
+    /** [tag:ve_joint_table] What the letters of the joint table say, as its cells show them; shown with it only. */
+    final JLabel lettersLegend = new LegendLabel(NEEDS_WORK, new LettersIcon());
+    static final String NEEDS_WORK = "needs work";
+    /** From the left, with {@link VeTableCells.Mark#WRITTEN} last: the mark that comes and goes moves no other. */
+    final JPanel legendPanel = new JPanel(new WrapLayout(FlowLayout.LEADING, 6, 0));
     final JPanel area = new JPanel(new Arrangement());
     /** Says in the empty area where the tables come from, quietly, while there are none. */
     final JLabel placeholder = new JLabel(PLACEHOLDER, SwingConstants.CENTER);
@@ -146,36 +175,40 @@ final class VeTableView extends JPanel {
             viewButtons.add(button);
         }
         views.get(VeTableCells.View.VE).setToolTipText("The VE that is in the ECU, or will be after Apply");
-        views.get(VeTableCells.View.CHANGE).setToolTipText("How much each cell's fuel changed since Start, or would "
+        setTip(views.get(VeTableCells.View.CHANGE), "How much each cell's fuel changed since Start, or would "
             + "change with Apply: blue and + for more fuel, orange and - for less");
         views.get(VeTableCells.View.ERROR).setToolTipText(ERROR_TIP);
         views.get(VeTableCells.View.DATA).setToolTipText(DATA_TIP);
         views.get(view).setSelected(true);
-        lockButton.setToolTipText(lockTip());
+        setTip(lockButton, lockTip());
         // Disabled reads as disabled also on the dark theme, as the pane's other quiet buttons ([style]Button.veAction).
         lockButton.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE_CLASS, "veAction");
         lock.setEnabled(false);
         unlock.setEnabled(false);
-        changedLegend.setToolTipText(CHANGED_TIP);
+        setTip(changedLegend, CHANGED_TIP);
         changedLegend.setVisible(false);
         changeKey.setHorizontalTextPosition(SwingConstants.LEADING);
-        changeKey.setToolTipText(CHANGE_KEY_TIP);
+        setTip(changeKey, CHANGE_KEY_TIP);
         changeKey.getAccessibleContext().setAccessibleName(LESS_FUEL + " to " + MORE_FUEL);
         changeKey.setVisible(false);
         legendPanel.add(changeKey);
         for (VeCellNeed.Look look : VeCellNeed.Look.values()) {
-            JLabel label = new JLabel(look.label + " 0", VeCellMarks.icon(look), SwingConstants.LEADING);
+            JLabel label = new LegendLabel(look.label, VeCellMarks.icon(look));
             needLegend.put(look, label);
             legendPanel.add(label);
             label.setVisible(false);
         }
-        needLegend.get(VeCellNeed.Look.CANNOT).setToolTipText(CANNOT_TIP);
+        setTip(needLegend.get(VeCellNeed.Look.RIDE_MORE), RIDE_MORE_TIP);
+        setTip(needLegend.get(VeCellNeed.Look.NO_DATA), NO_DATA_TIP);
+        setTip(needLegend.get(VeCellNeed.Look.CANNOT), CANNOT_TIP);
+        legendPanel.add(lettersLegend);
+        lettersLegend.setVisible(false);
         for (VeTableCells.Mark mark : VeTableCells.Mark.values()) {
             if (mark == VeTableCells.Mark.WRITTEN) {
                 legendPanel.add(changedLegend);
             }
-            JLabel label = new JLabel(mark.label + " 0", VeCellMarks.icon(mark), SwingConstants.LEADING);
-            label.setToolTipText(markTip(mark));
+            JLabel label = new LegendLabel(legendText(mark.label, 0, numbered(mark)), VeCellMarks.icon(mark));
+            setTip(label, markTip(mark));
             legend.put(mark, label);
             legendPanel.add(label);
             label.setVisible(false);
@@ -186,8 +219,6 @@ final class VeTableView extends JPanel {
         choices.add(new SegmentedControl(viewButtons.toArray(new JToggleButton[0])));
         choices.add(caption);
         choices.add(lockButton);
-        clearMarks.putValue(Action.SHORT_DESCRIPTION, CLEAR_MARKS_TIP);
-        clearAllMarks.putValue(Action.SHORT_DESCRIPTION, CLEAR_ALL_MARKS_TIP);
         bar = new Bar(choices, legendPanel);
         add(bar, BorderLayout.NORTH);
         add(area, BorderLayout.CENTER);
@@ -213,6 +244,23 @@ final class VeTableView extends JPanel {
         Color text = UIManager.getColor("Label.foreground");
         if (!button.isSelected() && text != null && !text.equals(button.getForeground())) {
             button.setForeground(text);
+        }
+    }
+
+    /** The longest hover text that stays one line: about as wide as {@link VeLiveWindow#html} wraps a longer one. */
+    static final int LONGEST_LINE = 120;
+
+    /**
+     * Sets a part's hover text, wrapped where it is long; a screen reader gets the words alone. Each by itself: a
+     * button's action changes the hover text and leaves the words of a screen reader.
+     */
+    private static void setTip(JComponent part, @Nullable String text) {
+        String tip = text == null || text.length() <= LONGEST_LINE ? text : VeLiveWindow.html(text);
+        if (!java.util.Objects.equals(tip, part.getToolTipText())) {
+            part.setToolTipText(tip);
+        }
+        if (!java.util.Objects.equals(text, part.getAccessibleContext().getAccessibleDescription())) {
+            part.getAccessibleContext().setAccessibleDescription(text);
         }
     }
 
@@ -256,8 +304,8 @@ final class VeTableView extends JPanel {
             case LOCKED:
                 return "Locked: the cell keeps its VE";
             default:
-                return "Just written to the ECU: a solid frame that fades. A thin dotted frame stays on every cell "
-                    + "whose fuel changed since Start";
+                return "Just written to the ECU: a solid frame that fades. Then the cell shows whether it is done or "
+                    + "changed since Start";
         }
     }
 
@@ -295,6 +343,13 @@ final class VeTableView extends JPanel {
         return cells;
     }
 
+    /** What the cells go by changed: they are taken again at the next refresh, where there are tables. */
+    void takeCellsAgain() {
+        if (cells != null) {
+            cells.invalidate();
+        }
+    }
+
     int tableCount() {
         return grids.size();
     }
@@ -305,6 +360,8 @@ final class VeTableView extends JPanel {
         area.removeAll();
         active = null;
         alone = 0;
+        joint = null;
+        jointShows = false;
         cells = source == null || source.count() == 0 ? null : new VeTableCells(source, clock);
         if (cells != null) {
             for (int t = 0; t < source.count(); t++) {
@@ -342,6 +399,7 @@ final class VeTableView extends JPanel {
             if (grids.size() == 2) {
                 cylinders[0].setText(grids.get(0).name);
                 cylinders[1].setText(grids.get(1).name);
+                addJoint(source.tune(0), source.tune(1));
             }
         }
         if (cells == null) {
@@ -356,6 +414,24 @@ final class VeTableView extends JPanel {
         refresh();
         area.revalidate();
         area.repaint();
+    }
+
+    /** [tag:ve_joint_table] Only for two tables whose cells are alike and whose names two letters tell apart. */
+    private void addJoint(VeAutotune first, VeAutotune second) {
+        String one = grids.get(0).name;
+        String other = grids.get(1).name;
+        if (!first.ve.sameCells(second.ve) || !first.loadUnit.equals(second.loadUnit)
+            || !VeJointNeed.tellApart(one, other)) {
+            return;
+        }
+        joint = VeCellGrid.joint(cells, one, other, lock, unlock, clearMarks, clearAllMarks);
+        joint.showTitle(false);
+        joint.setVisible(false);
+        area.add(joint);
+        String[] letters = VeJointNeed.letters(one, other);
+        setTip(lettersLegend, "A letter names the cylinder that still needs work: " + letters[1] + " for " + one
+            + ", " + letters[2] + " for " + other + ". Green: both are done.");
+        lettersLegend.getAccessibleContext().setAccessibleName(letters[1] + " or " + letters[2] + " " + NEEDS_WORK);
     }
 
     /** The text of stored cell [row][col] in a view, taken fresh, for tests. */
@@ -375,8 +451,12 @@ final class VeTableView extends JPanel {
         long now = clock.getAsLong();
         for (VeCellGrid grid : grids) {
             VeAutotune tune = cells.source().tune(grid.index);
-            grid.setPoint(frame.isEmpty() ? Double.NaN : tune.ve.xValue(frame),
-                frame.isEmpty() ? Double.NaN : tune.ve.yValue(frame), now);
+            double rpm = frame.isEmpty() ? Double.NaN : tune.ve.xValue(frame);
+            double load = frame.isEmpty() ? Double.NaN : tune.ve.yValue(frame);
+            grid.setPoint(rpm, load, now);
+            if (joint != null && grid.index == 0) {
+                joint.setPoint(rpm, load, now);
+            }
         }
     }
 
@@ -397,6 +477,19 @@ final class VeTableView extends JPanel {
         }
     }
 
+    /**
+     * [tag:ve_running_heading] The headings of the cell the box names stand out in every table, or in none.
+     * @param on false where the box names no cell
+     */
+    void light(boolean on) {
+        for (VeCellGrid grid : grids) {
+            grid.light(on ? grid.steadyAim() : VeCellAim.NONE);
+        }
+        if (joint != null) {
+            joint.light(on ? grids.get(0).steadyAim() : VeCellAim.NONE);
+        }
+    }
+
     /** Takes what changed and repaints only those cells; the legend and the caption follow. */
     void refresh() {
         if (cells == null) {
@@ -408,9 +501,15 @@ final class VeTableView extends JPanel {
             for (JLabel label : needLegend.values()) {
                 label.setVisible(false);
             }
+            lettersLegend.setVisible(false);
             return;
         }
-        boolean scale = cells.refresh((table, row, col) -> grids.get(table).cellChanged(row, col));
+        boolean scale = cells.refresh((table, row, col) -> {
+            grids.get(table).cellChanged(row, col);
+            if (jointShows) {
+                joint.cellChanged(row, col);
+            }
+        });
         if (scale) {
             for (VeCellGrid grid : grids) {
                 grid.recolour();
@@ -418,15 +517,20 @@ final class VeTableView extends JPanel {
             }
         }
         updateLegend();
+        showCaption();
+        showCylinderCounts();
+    }
+
+    private void showCaption() {
         boolean proposes = false;
         for (VeTableCells.Table table : cells.tables) {
             proposes |= table.proposes;
         }
-        String text = captionText(view, cells.tables[0].sinceStart, proposes, cells.source().anyHandEdited());
+        String text = jointShows ? JOINT_CAPTION
+            : captionText(view, cells.tables[0].sinceStart, proposes, cells.source().anyHandEdited());
         if (!text.equals(caption.getText())) {
             caption.setText(text);
         }
-        showCylinderCounts();
     }
 
     /**
@@ -445,11 +549,8 @@ final class VeTableView extends JPanel {
             if (!text.equals(cylinders[t].getText())) {
                 cylinders[t].setText(text);
             }
-            String tip = changed > 0 ? changed + (changed == 1 ? " cell" : " cells") + " of the " + name + " table "
-                + "changed in this session (the VE differs from Start)" : null;
-            if (!java.util.Objects.equals(tip, cylinders[t].getToolTipText())) {
-                cylinders[t].setToolTipText(tip);
-            }
+            setTip(cylinders[t], changed > 0 ? changed + (changed == 1 ? " cell" : " cells") + " of the " + name
+                + " table changed in this session (the VE differs from Start)" : null);
             boolean fresh = cells.count(t, VeTableCells.Mark.WRITTEN) > 0;
             java.awt.Font font = cylinders[t].getFont();
             if (font != null && font.isBold() != fresh) {
@@ -478,7 +579,49 @@ final class VeTableView extends JPanel {
         return changed;
     }
 
-    /** The count of every mark in the tables shown; a mark no cell has is left out, so no legend shows without any. */
+    /**
+     * A little wider than its text measures: on a screen that scales what is painted the text comes out some pixels
+     * wider, and a label of the measured width would then cut its end.
+     */
+    private static final class LegendLabel extends JLabel {
+        LegendLabel(String text, Icon icon) {
+            super(text, icon, SwingConstants.LEADING);
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension size = super.getPreferredSize();
+            size.width = loose(size.width);
+            return size;
+        }
+
+        private static int loose(int width) {
+            return width + width / 32 + 1;
+        }
+
+        /** Its width with a three-digit count, where it has one. */
+        int widest() {
+            String text = getText();
+            int digits = text.length() - text.replaceAll("[0-9]+$", "").length();
+            return loose(super.getPreferredSize().width
+                + (digits == 0 ? 0 : Math.max(0, 3 - digits) * getFontMetrics(getFont()).charWidth('0')));
+        }
+    }
+
+    /** The cockpit counts the done cells; how many were just written says nothing. */
+    private static boolean numbered(VeTableCells.Mark mark) {
+        return mark != VeTableCells.Mark.DONE && mark != VeTableCells.Mark.WRITTEN;
+    }
+
+    /** A number that shows elsewhere on the screen is left out, so that each shows once. */
+    private static String legendText(String label, int count, boolean numbered) {
+        return numbered ? label + " " + count : label;
+    }
+
+    /**
+     * The marks of the tables shown, with their count where no other place has it; a mark no cell has is left out, so no
+     * legend shows without any.
+     */
     private void updateLegend() {
         if (cells == null) {
             return;
@@ -493,11 +636,8 @@ final class VeTableView extends JPanel {
                 }
             }
             JLabel label = legend.get(mark);
-            String tip = markTip(mark, cells.source().limits(), shownTable);
-            if (!tip.equals(label.getToolTipText())) {
-                label.setToolTipText(tip);
-            }
-            String text = mark.label + " " + count;
+            setTip(label, markTip(mark, cells.source().limits(), shownTable));
+            String text = legendText(mark.label, count, numbered(mark));
             if (!text.equals(label.getText())) {
                 label.setText(text);
             }
@@ -513,7 +653,7 @@ final class VeTableView extends JPanel {
                 changed += grid.changedCount();
             }
         }
-        String text = CHANGED + " " + changed;
+        String text = legendText(CHANGED, changed, grids.size() != 2);
         if (!text.equals(changedLegend.getText())) {
             changedLegend.setText(text);
         }
@@ -521,20 +661,24 @@ final class VeTableView extends JPanel {
             changedLegend.setVisible(changed > 0);
         }
         for (Map.Entry<VeCellNeed.Look, JLabel> entry : needLegend.entrySet()) {
-            int count = 0;
+            // [tag:ve_joint_table] Its tables do not show: the joint table counts each cell once.
+            int count = jointShows ? joint.count(entry.getKey()) : 0;
             for (VeCellGrid grid : grids) {
                 if (grid.isVisible()) {
                     count += cells.count(grid.index, entry.getKey());
                 }
             }
             JLabel label = entry.getValue();
-            String look = entry.getKey().label + " " + count;
+            String look = legendText(entry.getKey().label, count, entry.getKey() == VeCellNeed.Look.CANNOT);
             if (!look.equals(label.getText())) {
                 label.setText(look);
             }
             if (label.isVisible() != (view == VeTableCells.View.TODO)) {
                 label.setVisible(view == VeTableCells.View.TODO);
             }
+        }
+        if (lettersLegend.isVisible() != jointShows) {
+            lettersLegend.setVisible(jointShows);
         }
     }
 
@@ -585,11 +729,58 @@ final class VeTableView extends JPanel {
         }
     }
 
+    /**
+     * [tag:ve_joint_table] The two letters as the joint table writes them, each in a cell of its own: "R" and "F"
+     * together in one cell say that both need work.
+     */
+    private final class LettersIcon implements Icon {
+        @Override
+        public void paintIcon(Component c, Graphics g, int x, int y) {
+            if (joint == null) {
+                return;
+            }
+            Graphics2D g2 = (Graphics2D) g.create();
+            String[] letters = VeJointNeed.letters(grids.get(0).name, grids.get(1).name);
+            g2.setFont(c.getFont().deriveFont(Font.BOLD));
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            FontMetrics metrics = g2.getFontMetrics();
+            int side = getIconHeight();
+            for (int i = 0; i < 2; i++) {
+                int left = x + i * (side + com.formdev.flatlaf.util.UIScale.scale(LETTERS_GAP));
+                g2.setColor(VeCellGrid.dataFill());
+                g2.fillRect(left, y, side, side);
+                g2.setColor(TuningStyle.muted());
+                g2.drawRect(left, y, side - 1, side - 1);
+                g2.setColor(CalibrationColorPalette.foreground(VeCellGrid.dataFill()));
+                g2.drawString(letters[i + 1], left + (side - metrics.stringWidth(letters[i + 1])) / 2,
+                    y + (side - metrics.getHeight()) / 2 + metrics.getAscent());
+            }
+            g2.dispose();
+        }
+
+        @Override
+        public int getIconWidth() {
+            return 2 * getIconHeight() + com.formdev.flatlaf.util.UIScale.scale(LETTERS_GAP);
+        }
+
+        @Override
+        public int getIconHeight() {
+            return lettersLegend.getFontMetrics(lettersLegend.getFont()).getHeight();
+        }
+    }
+
+    private static final int LETTERS_GAP = 2;
+
+    /** The To do view's caption: the only numbers there. */
+    private static final String TO_DO_CAPTION = "AFR error, % (+ = lean)";
+    /** [tag:ve_joint_table] In its place with the joint table, which shows no numbers. */
+    static final String JOINT_CAPTION = "Both cylinders";
+
     /** The Change % view's caption adds this while the session has cells the operator edited by hand. */
     static final String HAND_EDITED_NOTE = "cells you edited by hand count from your value";
 
-    static final String CHANGED_TIP = "Changed: a thin dotted frame stays on every cell whose fuel changed since "
-        + "Start; in the Change % view the colour shows it";
+    static final String CHANGED_TIP = "Changed: a thin dotted frame, on a cell whose fuel changed since Start. A cell "
+        + "that is done shows its done mark instead and still counts as changed; in the Change % view the colour shows it";
 
     /**
      * @param sinceStart the views show a live session
@@ -607,13 +798,18 @@ final class VeTableView extends JPanel {
                     : "Fuel change Apply would make, %";
             case ERROR:
             case TODO:
-                return "AFR error, % (+ = lean)";
+                return TO_DO_CAPTION;
             case DATA:
                 return "Steady data since each cell's last change, seconds";
             default:
                 return sinceStart || !proposes ? "VE in the ECU now" : "VE after Apply";
         }
     }
+
+    /** Every caption but the one with {@link #HAND_EDITED_NOTE}. */
+    private static final String[] USUAL_CAPTIONS = Arrays.stream(VeTableCells.View.values()).flatMap(view ->
+        java.util.stream.Stream.of(captionText(view, true, true), captionText(view, false, true),
+            captionText(view, false, false))).toArray(String[]::new);
 
     void setView(VeTableCells.View view) {
         this.view = view;
@@ -624,7 +820,10 @@ final class VeTableView extends JPanel {
             grid.setView(view);
         }
         showChangeKey();
+        // [tag:ve_joint_table] Which tables show can change with the view, and what follows the view asks at once.
+        arrange();
         refresh();
+        area.revalidate();
     }
 
     /** The scale shows with the Change % view's colours only. */
@@ -656,6 +855,9 @@ final class VeTableView extends JPanel {
         for (VeCellGrid grid : grids) {
             grid.outline(cells.get(grid.index));
         }
+        if (joint != null) {
+            joint.outline(either(cells.get(0), cells.get(1)));
+        }
         int other = 1 - shown;
         if (shown >= 0 && grids.size() == 2 && cells.get(shown).isEmpty() && !cells.get(other).isEmpty()) {
             if (BOTH.equals(choice)) {
@@ -667,9 +869,20 @@ final class VeTableView extends JPanel {
         }
     }
 
+    /** The cells of the first list, then those of the second that are not in it. */
+    private static List<int[]> either(List<int[]> first, List<int[]> second) {
+        List<int[]> cells = new ArrayList<>(first);
+        for (int[] cell : second) {
+            if (first.stream().noneMatch(listed -> Arrays.equals(listed, cell))) {
+                cells.add(cell);
+            }
+        }
+        return cells;
+    }
+
     /** [tag:ve_result_card] Brings an outlined cell into view in each table shown; once the tables are laid out. */
     void showOutlined() {
-        for (VeCellGrid grid : shownGrids()) {
+        for (VeCellGrid grid : jointShows ? Collections.singletonList(joint) : shownGrids()) {
             grid.showOutlined();
         }
     }
@@ -678,6 +891,9 @@ final class VeTableView extends JPanel {
     void clearOutline() {
         for (VeCellGrid grid : grids) {
             grid.outline(Collections.emptyList());
+        }
+        if (joint != null) {
+            joint.outline(Collections.emptyList());
         }
     }
 
@@ -690,6 +906,59 @@ final class VeTableView extends JPanel {
         return sideBySide;
     }
 
+    /** [tag:ve_joint_table] One table stands for both cylinders now. */
+    boolean showsJoint() {
+        return jointShows;
+    }
+
+    /** The table whose cell the box shows with the joint table, and that cell; -1 for none. */
+    private int box = -1;
+    private int boxRow = -1;
+    private int boxCol = -1;
+    /** When the box last showed the table that {@link VeJointNeed#box} names. */
+    private double boxFits;
+    /**
+     * A done cell's box changes over to the other table once that one is to show for this long: with noisy readings both
+     * cylinders can be done and not done by turns, several times a second. Until then it speaks for the other one too
+     * ([tag:ve_both_done]).
+     */
+    static final double BOX_STAYS_SECONDS = 2;
+
+    /**
+     * The tables whose cell the cell box shows: those shown, and one of the two while the joint table shows
+     * ([tag:ve_joint_table], {@link VeJointNeed#box}), from the cells as they are now.
+     * @param waiting knows which table learns nothing whatever is held
+     * @param now     seconds of the clock that {@code waiting} counts by
+     */
+    List<VeCellGrid> boxGrids(VeBothCells.Cylinders waiting, double now) {
+        if (!jointShows) {
+            box = -1;
+            return shownGrids();
+        }
+        VeCellAim aim = grids.get(0).steadyAim();
+        if (aim.hasPoint()) {
+            VeCellNeed.Look[] looks = new VeCellNeed.Look[2];
+            double[] errors = new double[2];
+            for (int t = 0; t < 2; t++) {
+                VeCellProposal cell = cells.source().proposal(t, aim.row(), aim.column());
+                looks[t] = cells.need(t, aim.row(), aim.column(), cell).look;
+                errors[t] = VeTableCells.error(cells.source().tune(t), aim.row(), aim.column(), cell);
+            }
+            int idle = (waiting.lasting(0) != null ? 1 : 0) | (waiting.lasting(1) != null ? 2 : 0);
+            int shown = aim.row() == boxRow && aim.column() == boxCol ? box : -1;
+            int next = VeJointNeed.of(looks[0], errors[0], looks[1], errors[1]).box(shown, idle);
+            // The rounding of the clock's seconds takes no refresh away.
+            if (shown < 0 || next == shown || looks[shown] != VeCellNeed.Look.DONE
+                    || now - boxFits >= BOX_STAYS_SECONDS - 1e-6) {
+                box = next;
+                boxFits = now;
+            }
+            boxRow = aim.row();
+            boxCol = aim.column();
+        }
+        return Collections.singletonList(grids.get(Math.max(0, box)));
+    }
+
     /**
      * The width one table needs to show every value without scrolling sideways, with room for its own scroll bar
      * when the height is short; 0 without tables.
@@ -698,6 +967,62 @@ final class VeTableView extends JPanel {
         Insets insets = area.getInsets();
         return grids.isEmpty() ? 0 : grids.get(0).readableWithScrollBar() + insets.left + insets.right
             + extraColumnsForUnitTest * grids.get(0).minColumn;
+    }
+
+    /** The width both tables need side by side to show every value; 0 without two tables. */
+    int sideBySideWidth() {
+        Insets insets = area.getInsets();
+        return grids.size() != 2 ? 0 : 2 * grids.get(0).readable().width + GAP + insets.left + insets.right;
+    }
+
+    /** The height one table above the other needs, the legend beside the choices or below; 0 without two tables. */
+    int stackedHeight(boolean legendBelow) {
+        Insets insets = area.getInsets();
+        return grids.size() != 2 ? 0 : ((Bar) bar).height(!legendBelow) + ((BorderLayout) getLayout()).getVgap()
+            + insets.top + 2 * grids.get(0).readable().height + GAP + insets.bottom;
+    }
+
+    /** The width that puts the legend beside the choices; 0 without tables. */
+    private int oneRowWidth() {
+        return grids.isEmpty() ? 0 : choicesWidth() + ((Bar) bar).widestLegend();
+    }
+
+    /**
+     * [tag:ve_grown_column] The least and the most that {@link #oneRowWidth} is in this font, whatever the caption, the
+     * counts on the cylinders' buttons and the lock button say, so that nothing taken from it moves with them; zeros
+     * without tables. Without {@link #HAND_EDITED_NOTE}, the rare caption that is by far the longest.
+     */
+    int[] oneRowWidths() {
+        int[] widths = {oneRowWidth(), oneRowWidth()};
+        if (!grids.isEmpty()) {
+            anyText(widths, caption, Font.PLAIN, captionWidth(), USUAL_CAPTIONS);
+            anyText(widths, lockButton, Font.PLAIN, textWidth(lockButton, Font.PLAIN),
+                (String) lock.getValue(Action.NAME), (String) unlock.getValue(Action.NAME));
+            for (VeCellGrid grid : grids.size() == 2 ? grids : Collections.<VeCellGrid>emptyList()) {
+                JToggleButton button = cylinders[grid.index];
+                // A segment keeps the room of its bold text.
+                anyText(widths, button, Font.BOLD, textWidth(button, Font.BOLD), grid.name,
+                    cylinderButtonText(grid.name, grid.table.getRowCount() * grid.table.getColumnCount()));
+            }
+        }
+        return widths;
+    }
+
+    private static int textWidth(AbstractButton button, int style) {
+        return button.getFontMetrics(button.getFont().deriveFont(style)).stringWidth(button.getText());
+    }
+
+    /** Takes the text a part has now, this wide, out of both widths; the shortest and the longest of these come in. */
+    private static void anyText(int[] widths, JComponent part, int style, int now, String... texts) {
+        FontMetrics metrics = part.getFontMetrics(part.getFont().deriveFont(style));
+        int least = Integer.MAX_VALUE;
+        int most = 0;
+        for (String text : texts) {
+            least = Math.min(least, metrics.stringWidth(text));
+            most = Math.max(most, metrics.stringWidth(text));
+        }
+        widths[0] += least - now;
+        widths[1] += most - now;
     }
 
     /** Columns a test's small table counts as having in addition, to stand for a usual 24-column one. */
@@ -778,7 +1103,8 @@ final class VeTableView extends JPanel {
 
     private void lock(boolean on) {
         VeCellGrid grid = active;
-        if (grid == null || cells == null) {
+        // [tag:ve_joint_table] Not on the joint table, also where a key asks for it: which cylinder is meant?
+        if (grid == null || cells == null || jointShows) {
             return;
         }
         VeAutotune tune = cells.source().tune(grid.index);
@@ -796,8 +1122,8 @@ final class VeTableView extends JPanel {
     /** [tag:ve_cell_marks] The legend's tooltip of {@link VeTableCells.Mark#TOUCHED}. */
     static final String TOUCHED_TIP = "Touched: VE Autotune changed this cell and it still holds that value. Touched "
         + "stays between sessions, per ECU, while the cell's VE is unchanged; any other change of the cell drops its "
-        + "mark. Done is this session's own judgement of its data. A cell that is also Done shows only the Done badge "
-        + "and still counts here.";
+        + "mark. Done is this session's own judgement of its data. A cell that is done, or that changed since Start, "
+        + "shows that mark instead and does not count here.";
     /** [tag:ve_cell_marks] Clear touched marks' tooltip. */
     static final String CLEAR_MARKS_TIP = VeLiveWindow.html("Clears the touched marks of the selected cells. The VE "
         + "stays as it is, and the marks never hold a correction back.");
@@ -805,19 +1131,24 @@ final class VeTableView extends JPanel {
     static final String CLEAR_ALL_MARKS_TIP = VeLiveWindow.html("Clears the touched marks of every cell shown, after "
         + "a question. The VE stays as it is.");
 
-    /** [tag:ve_cell_marks] The question before every touched mark of the tables shown is cleared. */
-    static String clearQuestion(int count, String tables) {
-        return String.format(Locale.ROOT, "Clear the touched marks of %d %s in the %s %s? The VE stays as it is.",
-            count, count == 1 ? "cell" : "cells", tables, tables.contains(" and ") ? "tables" : "table");
+    /**
+     * [tag:ve_cell_marks] The question before every touched mark of the tables shown is cleared.
+     * @param count   the cells that hold one
+     * @param corners those of them that show it ([tag:ve_one_mark])
+     */
+    static String clearQuestion(int count, int corners, String tables) {
+        return String.format(Locale.ROOT, "Clear the touched marks of %d %s in the %s %s? %sThe VE stays as it is.",
+            count, count == 1 ? "cell" : "cells", tables, tables.contains(" and ") ? "tables" : "table",
+            corners < count ? "Cells that are done or changed since Start show no corner and count here too. " : "");
     }
 
-    /** [tag:ve_cell_marks] Touched cells of the table now. */
+    /** [tag:ve_cell_marks] Touched cells of the table now, with those that show another mark in its place. */
     int markedCount(int table) {
-        return cells == null ? 0 : cells.count(table, VeTableCells.Mark.TOUCHED);
+        return cells == null ? 0 : cells.countRemembered(table);
     }
 
     private void clearMarks(boolean all) {
-        if (cells == null) {
+        if (cells == null || jointShows) {
             return;
         }
         VeCellGrid grid = active;
@@ -827,9 +1158,11 @@ final class VeTableView extends JPanel {
             cleared = cells.source().clearMarks(grid.index, selected);
         } else {
             int count = 0;
+            int corners = 0;
             List<String> names = new ArrayList<>();
             for (VeCellGrid shownGrid : shownGrids()) {
                 count += markedCount(shownGrid.index);
+                corners += cells.count(shownGrid.index, VeTableCells.Mark.TOUCHED);
                 names.add(shownGrid.name.isEmpty() ? "shown" : shownGrid.name);
             }
             if (count == 0) {
@@ -837,7 +1170,7 @@ final class VeTableView extends JPanel {
                 marksCleared.accept(0);
                 return;
             }
-            if (!clearConfirm.confirm(this, clearQuestion(count, String.join(" and ", names)))) {
+            if (!clearConfirm.confirm(this, clearQuestion(count, corners, String.join(" and ", names)))) {
                 return;
             }
             for (VeCellGrid shownGrid : shownGrids()) {
@@ -857,7 +1190,7 @@ final class VeTableView extends JPanel {
     private void updateLock() {
         boolean anyUnlocked = false;
         boolean anyLocked = false;
-        if (active != null && cells != null) {
+        if (active != null && cells != null && !jointShows) {
             VeAutotune tune = cells.source().tune(active.index);
             for (int[] cell : active.selectedCells()) {
                 if (tune.isLocked(cell[0], cell[1])) {
@@ -870,14 +1203,25 @@ final class VeTableView extends JPanel {
         lock.setEnabled(anyUnlocked);
         unlock.setEnabled(anyLocked);
         lockButton.setAction(anyLocked && !anyUnlocked ? unlock : lock);
-        lockButton.setToolTipText(anyUnlocked || anyLocked ? lockTip() : "Select cells in a table first. "
-            + lockTip());
+        // [tag:ve_joint_table] These four act on one table: on the joint one they are off and say where they work.
+        String choose = jointShows ? String.format(CHOOSE, grids.get(0).name, grids.get(1).name) : null;
+        String toLock = jointShows ? choose + "lock cells" : null;
+        lock.putValue(Action.SHORT_DESCRIPTION, toLock);
+        unlock.putValue(Action.SHORT_DESCRIPTION, toLock);
+        clearMarks.setEnabled(!jointShows);
+        clearAllMarks.setEnabled(!jointShows);
+        clearMarks.putValue(Action.SHORT_DESCRIPTION, jointShows ? choose + "clear marks" : CLEAR_MARKS_TIP);
+        clearAllMarks.putValue(Action.SHORT_DESCRIPTION, jointShows ? choose + "clear marks" : CLEAR_ALL_MARKS_TIP);
+        setTip(lockButton, jointShows ? toLock : anyUnlocked || anyLocked ? lockTip()
+            : "Select cells in a table first. " + lockTip());
     }
+
+    private static final String CHOOSE = "Choose %s or %s to ";
 
     /**
      * The choices on the left and the legend on the right in one row, or the legend in a second row when the widest
      * legend (every mark shown) does not fit beside the choices: the height depends on the width only, and without
-     * tables there is no legend row. The "To do" button and its view's labels take no part in that.
+     * tables there is no legend row. The "To do" button takes no part in that.
      */
     private final class Bar extends JPanel {
         private final JComponent choices;
@@ -893,31 +1237,40 @@ final class VeTableView extends JPanel {
             add(legend);
         }
 
-        /** Every mark shown with a three-digit count; the To do view's labels take the place of the scale's key. */
+        /** Every mark shown, with a three-digit count where it has one, in the view whose labels are the widest. */
         private int widestLegend() {
-            int width = 0;
-            int count = 0;
+            int hgap = ((FlowLayout) legend.getLayout()).getHgap();
+            int marks = hgap;
+            int looks = 0;
+            int letters = 0;
+            // What the To do view leaves out for its looks: the scale's key and the done mark.
+            int others = 0;
             for (Component component : legend.getComponents()) {
-                JLabel mark = (JLabel) component;
+                LegendLabel mark = (LegendLabel) component;
+                int width = mark.widest() + hgap;
                 if (needLegend.containsValue(mark)) {
-                    continue;
+                    looks += width;
+                } else if (mark == lettersLegend) {
+                    letters = joint == null ? 0 : width;
+                } else if (mark == changeKey || mark == VeTableView.this.legend.get(VeTableCells.Mark.DONE)) {
+                    others += width;
+                } else {
+                    marks += width;
                 }
-                String text = mark.getText();
-                int digits = text.length() - text.replaceAll("[0-9]+$", "").length();
-                FontMetrics metrics = mark.getFontMetrics(mark.getFont());
-                width += mark.getPreferredSize().width + Math.max(0, 3 - digits) * metrics.charWidth('0');
-                count++;
             }
-            FlowLayout flow = (FlowLayout) legend.getLayout();
-            return width + (count + 1) * flow.getHgap();
+            // [tag:ve_joint_table] The joint table has the looks and its letters, and no marks beside them.
+            return Math.max(marks + Math.max(looks, others), hgap + looks + letters);
         }
 
-        /** The labels that show, in one line: the layout's own preferred width is that of its rows now. */
+        /**
+         * The labels that show, in one line, and the just-written mark also while it does not, because it comes and goes:
+         * the layout's own preferred width is that of its rows now.
+         */
         private int shownLegend() {
             int hgap = ((FlowLayout) legend.getLayout()).getHgap();
             int width = hgap;
             for (Component label : legend.getComponents()) {
-                if (label.isVisible()) {
+                if (label.isVisible() || label == VeTableView.this.legend.get(VeTableCells.Mark.WRITTEN)) {
                     width += label.getPreferredSize().width + hgap;
                 }
             }
@@ -932,7 +1285,7 @@ final class VeTableView extends JPanel {
         }
 
         private boolean oneRow(int width) {
-            return !legendRow || choicesWidth() + widestLegend() <= width;
+            return !legendRow || oneRowWidth() <= width;
         }
 
         private int rowHeight() {
@@ -956,7 +1309,11 @@ final class VeTableView extends JPanel {
         public Dimension getPreferredSize() {
             int width = getParent() == null || getParent().getWidth() <= 0 ? choices.getPreferredSize().width
                 + widestLegend() : getParent().getWidth();
-            return new Dimension(width, oneRow(width) ? rowHeight() : rowHeight() + 4 + legendHeight());
+            return new Dimension(width, height(oneRow(width)));
+        }
+
+        private int height(boolean oneRow) {
+            return oneRow ? rowHeight() : rowHeight() + 4 + legendHeight();
         }
 
         @Override
@@ -985,9 +1342,83 @@ final class VeTableView extends JPanel {
         }
     }
 
+    /** The joint table shows ([tag:ve_joint_table]): {@link #shown} is -1 as with two tables. */
+    private boolean jointShows;
+
+    /** Which tables show in the area as it is; before its first layout that one says it. */
+    private void arrange() {
+        Insets insets = area.getInsets();
+        if (!grids.isEmpty() && area.getWidth() > 0 && area.getHeight() > 0) {
+            arrange(area.getWidth() - insets.left - insets.right, area.getHeight() - insets.top - insets.bottom);
+        }
+    }
+
     /**
-     * Places the tables: the chosen cylinder, or both side by side when each stays readable at half the width, one
-     * above the other when each does at half the height, else the first with Both unavailable.
+     * Which tables show in this room: the chosen cylinder, or both side by side when each stays readable at half the
+     * width, or one above the other when each does at half the height. Else the joint table in the To do view, and in
+     * the other views the first table with Both unavailable. It follows from the room, the choice and the view alone.
+     * @return what {@link #shown} says
+     */
+    private int arrange(int width, int height) {
+        String why = null;
+        boolean side = false;
+        if (grids.size() == 2) {
+            Dimension one = grids.get(0).readable();
+            side = 2 * one.width + GAP <= width && one.height <= height;
+            boolean stacked = one.width <= width && 2 * one.height + GAP <= height;
+            if (!side && !stacked) {
+                why = String.format(Locale.ROOT, "Both tables do not fit readably here: side by side they need "
+                        + "%d x %d pixels, one above the other %d x %d; there are %d x %d. Make the window larger.",
+                    2 * one.width + GAP, one.height, one.width, 2 * one.height + GAP, width, height);
+            }
+        }
+        // [tag:ve_joint_table] In the To do view Both always works for two tables whose cells are alike.
+        boolean one = why != null && joint != null && view == VeTableCells.View.TODO;
+        boolean both = BOTH.equals(choice) && grids.size() == 2 && (why == null || one);
+        shown = both ? -1 : BOTH.equals(choice) ? alone : Math.min(Integer.parseInt(choice), grids.size() - 1);
+        sideBySide = both && side;
+        cylinders[2].setEnabled(grids.size() == 2 && (why == null || one));
+        setTip(cylinders[2], one ? JOINT_TIP : why != null ? why : "Both cylinders, side by side when every value "
+            + "stays readable, else one above the other");
+        if (grids.size() > 1) {
+            cylinders[both ? 2 : shown].setSelected(true);
+        }
+        boolean moved = show(joint, both && one);
+        for (VeCellGrid grid : grids) {
+            grid.showTitle(both);
+            moved |= show(grid, both ? !one : grid.index == shown);
+        }
+        if (moved) {
+            if (jointShows != (both && one)) {
+                jointShows = both && one;
+                if (jointShows) {
+                    // It is kept up to date only while it shows.
+                    joint.recolour();
+                }
+                updateLock();
+                showCaption();
+            }
+            updateLegend();
+        }
+        return shown;
+    }
+
+    /** @return whether that changed it */
+    private static boolean show(@Nullable VeCellGrid grid, boolean visible) {
+        if (grid == null || grid.isVisible() == visible) {
+            return false;
+        }
+        grid.setVisible(visible);
+        return true;
+    }
+
+    /** [tag:ve_joint_table] The Both button's tooltip in the To do view where two tables do not fit. */
+    static final String JOINT_TIP = "Both cylinders in one table: green where both are done, else a letter for each one "
+        + "that still needs work";
+
+    /**
+     * Places the tables that {@link VeTableView#arrange(int, int)} shows, and says where the tables come from while
+     * there are none.
      */
     private final class Arrangement implements LayoutManager {
         @Override
@@ -1004,8 +1435,11 @@ final class VeTableView extends JPanel {
                 return new Dimension(0, 0);
             }
             Dimension one = grids.get(0).readable();
-            return shown < 0 && !sideBySide ? new Dimension(one.width, 2 * one.height + GAP) : shown < 0
-                ? new Dimension(2 * one.width + GAP, one.height) : one;
+            if (shown >= 0 || jointShows) {
+                return one;
+            }
+            return sideBySide ? new Dimension(2 * one.width + GAP, one.height)
+                : new Dimension(one.width, 2 * one.height + GAP);
         }
 
         @Override
@@ -1027,41 +1461,12 @@ final class VeTableView extends JPanel {
                     placeholder.getPreferredSize().height * 4));
                 return;
             }
-            String why = null;
-            boolean side = false;
-            boolean stacked = false;
-            if (grids.size() == 2) {
-                Dimension one = grids.get(0).readable();
-                side = 2 * one.width + GAP <= width && one.height <= height;
-                stacked = one.width <= width && 2 * one.height + GAP <= height;
-                if (!side && !stacked) {
-                    why = String.format(Locale.ROOT, "Both tables do not fit readably here: side by side they need "
-                            + "%d x %d pixels, one above the other %d x %d; there are %d x %d. Make the window larger.",
-                        2 * one.width + GAP, one.height, one.width, 2 * one.height + GAP, width, height);
-                }
+            int index = arrange(width, height);
+            if (jointShows) {
+                joint.setBounds(insets.left, insets.top, width, height);
+                return;
             }
-            boolean both = BOTH.equals(choice) && grids.size() == 2 && why == null;
-            int index = both ? -1 : BOTH.equals(choice) ? alone : Math.min(Integer.parseInt(choice), grids.size() - 1);
-            shown = index;
-            sideBySide = both && side;
-            cylinders[2].setEnabled(grids.size() == 2 && why == null);
-            cylinders[2].setToolTipText(why != null ? why : "Both cylinders, side by side when every value stays "
-                + "readable, else one above the other");
-            if (grids.size() > 1) {
-                cylinders[both ? 2 : index].setSelected(true);
-            }
-            boolean moved = false;
-            for (VeCellGrid grid : grids) {
-                grid.showTitle(both);
-                boolean visible = both || grid.index == index;
-                if (grid.isVisible() != visible) {
-                    grid.setVisible(visible);
-                    moved = true;
-                }
-            }
-            if (moved) {
-                updateLegend();
-            }
+            boolean both = index < 0;
             if (both && sideBySide) {
                 int half = (width - GAP) / 2;
                 grids.get(0).setBounds(insets.left, insets.top, half, height);

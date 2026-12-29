@@ -214,6 +214,17 @@ final class VeAutotuneTestModel {
             + filters());
     }
 
+    /** {@link #ini()} without the coolant filter: the checklist has no item for a warm engine. */
+    static IniFileModel noCoolantFilterIni() throws IniParsingException {
+        String filters = filters().replaceAll("filter = minCltFilter.*\n", "");
+        return ini(MASTER_SIGNATURE, true, "{ Gego }",
+            "veAnalyzeMap = veTableTbl, veAnalyzeTargetTableTbl, veAnalyzeAfrLambda1, egoCorrectionForVeAnalyze, { 1 }\n"
+            + "lambdaTargetTables = veAnalyzeTargetTableTbl, afrTSCustom\n"
+            + filters
+            + "veAnalyzeMap = ve2TableTbl, veAnalyzeTargetTableTbl, veAnalyzeAfrLambda2, egoCorrectionForVeAnalyze2, { 1 }\n"
+            + filters);
+    }
+
     /** {@link #ini()} with the rear VE table's map only: a tune with one table. */
     static IniFileModel oneTableIni() throws IniParsingException {
         return ini(MASTER_SIGNATURE, true, "{ Gego }",
@@ -294,10 +305,28 @@ final class VeAutotuneTestModel {
             appliedTrim, "kPa");
     }
 
+    /** {@link #ini()} with this load channel for the front VE table: the rear one shows "veTableYAxis" in its unit. */
+    static IniFileModel frontLoadIni(String channel) throws IniParsingException {
+        return ini(MASTER_SIGNATURE, true, "{ Gego }", "",
+            "veAnalyzeMap = veTableTbl, veAnalyzeTargetTableTbl, veAnalyzeAfrLambda1, egoCorrectionForVeAnalyze, { 1 }\n"
+            + "lambdaTargetTables = veAnalyzeTargetTableTbl, afrTSCustom\n"
+            + filters()
+            + "veAnalyzeMap = ve2TableTbl, veAnalyzeTargetTableTbl, veAnalyzeAfrLambda2, egoCorrectionForVeAnalyze2, { 1 }\n"
+            + filters(), "", "0", true, "kPa", channel);
+    }
+
     /** @param veLoadUnits the units of the VE tables' load breakpoints */
     private static IniFileModel ini(String signature, boolean displayChannels, String rearEgo, String moreChannels,
                                     String veAnalyze, String moreConstants, String trimTranslate, boolean appliedTrim,
                                     String veLoadUnits)
+            throws IniParsingException {
+        return ini(signature, displayChannels, rearEgo, moreChannels, veAnalyze, moreConstants, trimTranslate,
+            appliedTrim, veLoadUnits, "veTableYAxis");
+    }
+
+    private static IniFileModel ini(String signature, boolean displayChannels, String rearEgo, String moreChannels,
+                                    String veAnalyze, String moreConstants, String trimTranslate, boolean appliedTrim,
+                                    String veLoadUnits, String frontLoad)
             throws IniParsingException {
         String rearLoad = displayChannels ? "veTableYAxisDisplay" : "veTableYAxis";
         String targetLoad = displayChannels ? "afrTableYAxisDisplay" : "afrTableYAxis";
@@ -372,7 +401,7 @@ final class VeAutotuneTestModel {
             + "table = veTableTbl, veTableMap, \"Rear VE Table\", 1\n"
             + "xBins = veRpmBins, RPMValue\nyBins = veLoadBins, " + rearLoad + "\nzBins = veTable\n"
             + "table = ve2TableTbl, ve2TableMap, \"Front VE Table\", 1\n"
-            + "xBins = veRpmBins, RPMValue\nyBins = veLoadBins, veTableYAxis\nzBins = ve2Table\n"
+            + "xBins = veRpmBins, RPMValue\nyBins = veLoadBins, " + frontLoad + "\nzBins = ve2Table\n"
             + "table = veAnalyzeTargetTableTbl, veAnalyzeTargetTableMap, \"VE Analyze Target\", 1\n"
             + "xBins = lambdaRpmBins, RPMValue\nyBins = lambdaLoadBins, " + targetLoad + "\nzBins = lambdaTable\n"
             + "[VeAnalyze]\n"

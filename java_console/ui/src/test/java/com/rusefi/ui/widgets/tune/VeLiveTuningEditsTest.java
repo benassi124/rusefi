@@ -518,8 +518,9 @@ class VeLiveTuningEditsTest {
 
     @Test
     void theChangedTipReadsAsASentence() {
-        assertEquals("Changed: a thin dotted frame stays on every cell whose fuel changed since Start; in the Change % "
-            + "view the colour shows it", VeTableView.CHANGED_TIP);
+        assertEquals("Changed: a thin dotted frame, on a cell whose fuel changed since Start. A cell that is done shows "
+            + "its done mark instead and still counts as changed; in the Change % view the colour shows it",
+            VeTableView.CHANGED_TIP);
     }
 
     /** D2: the Change % view says that hand-edited cells count from the operator's value, and such a cell's tip too. */

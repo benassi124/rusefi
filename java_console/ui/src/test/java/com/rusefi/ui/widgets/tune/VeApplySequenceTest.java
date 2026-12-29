@@ -63,6 +63,24 @@ class VeApplySequenceTest {
             }
         }
 
+        /**
+         * [tag:ve_keep_armed] When set, the ECU takes every keep-armed write and this hears of it; else none goes out.
+         */
+        Runnable keepArmedTaken;
+        int keepArmedWrites;
+
+        @Override
+        public void keepArmed(int offset, byte[] bytes, java.util.function.BooleanSupplier stillWanted,
+                              Consumer<VeKeepArmed.Answer> result) {
+            if (keepArmedTaken == null || !stillWanted.getAsBoolean()) {
+                result.accept(null);
+                return;
+            }
+            keepArmedWrites++;
+            keepArmedTaken.run();
+            result.accept(VeKeepArmed.Answer.TAKEN);
+        }
+
         FakeEcu(ConfigurationImage image, double[][][] trims) {
             working = image.clone();
             ram = image.clone();
