@@ -2227,16 +2227,35 @@ the arrangement: wide (`VeCockpit.wideFor`, 1100 px at 100 %, and only when the 
 column, 340 px narrowing to 280 px at 100 %, wider on a larger pane), a column right of the table over the full body
 height, with the messages under the table only; narrow, a flat strip above the table with the cards between the live
 numbers and a compact target; narrow and low (the strip would leave fewer than `LOW_ROWS` table rows, and the choices
-with their caption fit beside the narrow column; in the console's font at 1280x720 with the console's own 150 % they do
-not: the strip stays, and while live tuning runs no row of the VE table is left), the cards move to the full width over
-the table with the reading on one line and one kept sentence line (every problem fits it whole there, or on the lines a
-wide font needs), and the live numbers, target and counts form a narrow column beside the table. That column's floor
-counts the lines the counts take at its own width (`VeCockpit.countsHeight`), so a low pane narrower than
-`VeCockpit.wideFor` shows the same whatever it showed before. In a pane wide enough for the wide column and only about
-280 to 430 px high at 100 % what shows does depend on what showed before: `VeCockpit.columnFloor` takes the cards'
-height from the arrangement that shows, so the arrangement can change from one layout to the next. The wide column's
-live numbers, cards and counts are never cut (`[tag:ve_cockpit_column_floor]`): open Settings give way first
-(`VeSettingsSection.kept`). While live tuning or a
+with their caption fit beside the narrow column), the cards at the full width over the table with the reading on one
+line and one kept sentence line (every problem fits it whole there, or on the lines a wide font needs), and the live
+numbers, target and counts in a narrow column beside the table. That column's floor counts the lines the counts take at
+its own width (`VeCockpit.countsHeight`).
+[tag:ve_arrangement_choice] `VeAutotunePane.Body.pick` alone makes the choice, from the pane's size, the font and its
+scale, the tables, and the height of the actions and the Settings' header. No measure in it may come from a laid out
+component: that has the size of the arrangement that shows, so the choice would undo itself at the next layout, and the
+cards would jump while live data comes in. Ask for the measure of the arrangement in question instead
+(`VeStatusStrip.columnHeight`, `stripHeight` and `inlineHeight`, `VeCockpit.columnFloor` and `sideFloor`,
+`VeMessageArea.leastHeight`; `VeTableView.usualChoicesWidth`, whose cylinder buttons count without their counts, and
+`leastChoicesWidth`, whose buttons count with the longest ones). Messages, warnings, the checklist and the result card
+are no part of it either. The actions row is: it can take or lose a line at Start and at Stop, which can move the cards
+once at that click.
+[tag:ve_few_rows] Where the strip leaves fewer than `FEW_ROWS` rows (a 1280x720 screen at 150 %, whether the console or
+Windows scales), the cards go over the table also when the choices do not fit beside the narrow column: the choices then
+lie above both (`VeTableView.bar`), and the checklist and the result card stand under them. The cards stay in the strip
+where the longest problem would take a line more over the table and push it down (`VeStatusStrip.inlineReadsWhole`,
+close to `VeCockpit.STRIP_WHOLE_FROM`). With so few rows the legend has no row of its own (the marks keep their hover
+texts), the choices are lower and the messages keep no free lines; the target box and the counts show only where the
+narrow column has the height for them. The target box at its least height leaves out the detail line
+(`VeCellTarget.LEAST_BOX`). `VeSmallScreenTest` builds the pane in the console's own look at 12, 15 and 18 px, not with
+a larger `Label.font` alone, which scales neither gaps nor rows.
+Over the table, where every problem fits the kept lines, a waiting or learning card holds its height
+(`VeStatusStrip.Row.setLines`): a longer sentence, such as `VeStatus.CHANGING`, ends with "…" there and is whole in the
+hover text, because one line more takes the table's last rows. A sentence at the levels DANGER and ACTION is never cut
+over the table. The two longest of those (`VeAutotunePane.NOT_SENT` and `NOT_WRITTEN`) make the card higher and
+push the table down.
+The wide column's live numbers, cards and counts are never cut (`[tag:ve_cockpit_column_floor]`): open Settings give way
+first (`VeSettingsSection.kept`). While live tuning or a
 preview collects, the floor also keeps a target box (`MIN_TARGET_HEIGHT`, which leaves the cell itself about 60 px at
 100 %; short of its full height it leaves the offsets line out); otherwise only the target box is left out when the
 column is short. Without cylinders (not connected) the cockpit shows one general card and keeps no room for the
@@ -2248,8 +2267,8 @@ values use the normal font in the muted colour. With room to spare the column's 
 sits stacked under a small "target" caption beside the AFR, bold and smaller than it. In the target box the value has its own band (top, or left in a low wide box) so
 the crosshair never crosses a digit, the marker stays whole inside the cell, the value is never larger than the AFR,
 and leaning toward a neighbour reads "TOWARD ..." in the accent colour. Messages sit below the table at full width (two
-kept lines for live tuning's state and the session line, none for the others: they take lines only while they have
-text) and grow without moving the table's top
+kept lines for live tuning's state and the session line where the table has rows enough ([tag:ve_few_rows]), none for
+the others: they take lines only while they have text) and grow without moving the table's top
 edge; each area keeps the most lines it took at its present width, and the lines of the text to come
 (`VeAutotunePane.comingText`: right after Stop, and when the result card closes), so a line that comes or goes at Stop
 or with the table shown moves nothing ([tag:ve_fixed_status_height]). The result card is the one thing that moves the table at Stop, on purpose; OK gives the

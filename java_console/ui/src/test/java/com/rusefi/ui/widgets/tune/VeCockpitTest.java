@@ -926,7 +926,7 @@ public class VeCockpitTest {
      * What every window of the tests shows, taken from the layout without the view button "To do": the button and the
      * fourth count take Both, a cylinder or an arrangement from no window. Per size: 24 x 16 tables, the same with
      * the large font, the small tables, the same with the large font. The last is the lowest pane this wide that shows
-     * both 24 x 16 tables at the normal font.
+     * both 24 x 16 tables at the normal font. At 2000x480 the large font's column has no room for the second card.
      */
     private static final String[][] ARRANGEMENTS = {
         {"1580x760", "one 0 column", "one 0 strip", "both column", "both strip"},
@@ -937,7 +937,7 @@ public class VeCockpitTest {
         {"1000x600", "one 0 strip", "one 0 strip", "both strip", "both strip"},
         {"700x760", "one 0 strip", "one 0 strip", "both strip", "both strip"},
         {"1256x1200", "both column", "one 0 strip", "both column", "both strip"},
-        {"2000x480", "one 0 column", "one 0 column", "both column", "both column"},
+        {"2000x480", "one 0 column", "one 0 low", "both column", "one 0 low"},
         {"1500x900", "one 0 column", "one 0 strip", "both column", "both strip"},
         {"1900x1000", "both column", "one 0 column", "both column", "both column"},
         {"1576x712", "one 0 column", "one 0 strip", "both column", "both strip"},

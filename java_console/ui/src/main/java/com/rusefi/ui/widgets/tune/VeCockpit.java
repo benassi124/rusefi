@@ -94,8 +94,6 @@ final class VeCockpit extends JPanel {
     int mostGrownForUnitTest = GROWN_MOST;
     /** See {@link #setArrangement}. */
     private boolean side;
-    /** The column's card insets, also while it is a strip. */
-    private Insets columnInsets = new Insets(0, 0, 0, 0);
     /** The width the table leaves for the column; see {@link #setRoom}. */
     private int room = Integer.MAX_VALUE;
     /** The width the strip or the cards over the table have; see {@link #setStripRoom}. */
@@ -138,7 +136,11 @@ final class VeCockpit extends JPanel {
     }
 
     private int px(float size) {
-        return Math.round(size * grown() * VeCellTarget.unit());
+        return px(size, grown());
+    }
+
+    private static int px(float size, float grown) {
+        return Math.round(size * grown * VeCellTarget.unit());
     }
 
     /** [tag:ve_grown_column] How much larger than usual everything in the column is now; 1 for the strip. */
@@ -182,7 +184,6 @@ final class VeCockpit extends JPanel {
     private void style() {
         if (wide) {
             TuningStyle.styleCard(this, px(PAD), px(PAD));
-            columnInsets = getInsets();
         } else {
             setBorder(BorderFactory.createEmptyBorder());
             setOpaque(false);
@@ -243,21 +244,57 @@ final class VeCockpit extends JPanel {
         return side;
     }
 
+    /**
+     * [tag:ve_arrangement_choice] A live number's size in the column, or in the strip and the narrow column, whichever
+     * it has now: what picks an arrangement never comes from the one that shows.
+     */
+    private Dimension tile(Tile tile, boolean column) {
+        return column ? tile.size(LIVE_SCALE, grown(tenths), tileInsets(true), captionsBeside())
+            : tile.size(LIVE_SCALE_STRIP, 1, tileInsets(false), true);
+    }
+
+    private Insets tileInsets(boolean column) {
+        return column ? inset(px(SMALL, grown(tenths)), px(GAP, grown(tenths))) : inset(px(2, 1), px(GAP, 1));
+    }
+
+    /** The insets the theme's rounded borders make of these. */
+    private static Insets inset(int vertical, int horizontal) {
+        return com.formdev.flatlaf.util.UIScale.scale(new Insets(vertical, horizontal, vertical, horizontal));
+    }
+
+    /** The width inside the column's card. */
+    private int columnInner() {
+        int pad = px(PAD, grown(tenths));
+        Insets insets = inset(pad, pad);
+        return columnWidth() - insets.left - insets.right;
+    }
+
+    /** Whether both live numbers have their captions beside them in the column. */
+    private boolean captionsBeside() {
+        int gap = px(GAP, grown(tenths));
+        int half = (columnInner() - gap) / 2;
+        Insets insets = tileInsets(true);
+        return rpm.holdsBoth(half, LIVE_SCALE, grown(tenths), insets)
+            && load.holdsBoth(columnInner() - gap - half, LIVE_SCALE, grown(tenths), insets);
+    }
+
     /** The narrow column's width: both live numbers side by side, and room for a readable target box. */
     int sideWidth() {
-        int live = rpm.getPreferredSize().width + px(GAP) + load.getPreferredSize().width;
-        return Math.max(live, px(VeCellTarget.MIN_WIDTH) + px(GAP));
+        int live = tile(rpm, false).width + px(GAP, 1) + tile(load, false).width;
+        return Math.max(live, px(VeCellTarget.MIN_WIDTH, 1) + px(GAP, 1));
     }
 
     /** The narrow column's least height: the live numbers and the counts. */
     int sideFloor() {
-        return Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height) + px(GAP)
-            + countsHeight(sideWidth());
+        return Math.max(tile(rpm, false).height, tile(load, false).height) + px(GAP, 1)
+            + countsHeight(sideWidth(), 1);
     }
 
     /** The height the counts keep at this width: an arrangement is picked by this, not by the lines they take now. */
-    private int countsHeight(int width) {
-        FontMetrics metrics = counts.getFontMetrics(counts.getFont());
+    private int countsHeight(int width, float grown) {
+        Font base = VeStatusStrip.Row.base();
+        FontMetrics metrics = counts.getFontMetrics(base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE
+            * grown));
         return counts.wrapped(countsText(MOST), metrics, width).size() * metrics.getHeight();
     }
 
@@ -275,15 +312,18 @@ final class VeCockpit extends JPanel {
      * The least height of the column: the live numbers, every cylinder card and the counts, whole, and with
      * {@code withTarget} (live tuning or a preview collects) a target box of {@link #MIN_TARGET_HEIGHT}. Open Settings
      * give way to it, so the target box stays in the column while the operator changes limits with the engine running
-     * ([tag:ve_cockpit_column_floor]).
+     * ([tag:ve_cockpit_column_floor]). The same whether the column shows or not ([tag:ve_arrangement_choice]).
      */
     int columnFloor(boolean withTarget) {
         ((Arrangement) getLayout()).measureCards();
-        Insets insets = columnInsets;
-        int tiles = Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
-        return insets.top + tiles + px(GAP) + cylinders.getPreferredSize().height + px(GAP)
-            + (withTarget ? px(MIN_TARGET_HEIGHT) + px(GAP) : 0)
-            + countsHeight(columnWidth() - insets.left - insets.right) + insets.bottom;
+        float grown = grown(tenths);
+        int pad = px(PAD, grown);
+        Insets insets = inset(pad, pad);
+        int gap = px(GAP, grown);
+        int tiles = Math.max(tile(rpm, true).height, tile(load, true).height);
+        return insets.top + tiles + gap + cylinders.columnHeight() + gap
+            + (withTarget ? px(MIN_TARGET_HEIGHT, grown) + gap : 0) + countsHeight(columnInner(), grown)
+            + insets.bottom;
     }
 
     /**
@@ -381,6 +421,7 @@ final class VeCockpit extends JPanel {
         /** Caption left of the value; above it when false: a wide font or a narrow column has no room for both. */
         boolean inline = true;
         private float grown = 1;
+        private float scale = LIVE_SCALE;
 
         Tile(String caption, String widest) {
             super(null);
@@ -392,19 +433,24 @@ final class VeCockpit extends JPanel {
         }
 
         private int px(float size) {
-            return Math.round(size * grown * VeCellTarget.unit());
+            return VeCockpit.px(size, grown);
+        }
+
+        /** The fonts of the caption, the value and the unit, the value this much larger than the console's. */
+        private static Font[] fontsFor(float scale, float grown) {
+            Font base = VeStatusStrip.Row.base();
+            base = grown == 1 ? base : base.deriveFont(base.getSize2D() * grown);
+            return new Font[]{base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE),
+                base.deriveFont(Font.BOLD, base.getSize2D() * scale), base.deriveFont(Font.PLAIN, base.getSize2D())};
         }
 
         void fonts(float scale, float grown) {
+            this.scale = scale;
             this.grown = grown;
-            Font base = UIManager.getFont("Label.font");
-            if (base == null) {
-                base = new JLabel().getFont();
-            }
-            base = grown == 1 ? base : base.deriveFont(base.getSize2D() * grown);
-            caption.setFont(base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE));
-            value.setFont(base.deriveFont(Font.BOLD, base.getSize2D() * scale));
-            unit.setFont(base.deriveFont(Font.PLAIN, base.getSize2D()));
+            Font[] fonts = fontsFor(scale, grown);
+            caption.setFont(fonts[0]);
+            value.setFont(fonts[1]);
+            unit.setFont(fonts[2]);
             value.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, px(SPARE)));
             caption.setForeground(TuningStyle.muted());
             value.setForeground(TuningStyle.text());
@@ -432,27 +478,39 @@ final class VeCockpit extends JPanel {
             return shown.isEmpty() ? 0 : unit.getFontMetrics(unit.getFont()).stringWidth(shown) + px(SMALL);
         }
 
-        private int numbersWidth() {
-            return valueWidth() + Math.max(unitWidth(), unit.getFontMetrics(unit.getFont()).stringWidth("kPa")
-                + px(SMALL));
-        }
-
         /** Whether a tile this wide holds the caption, a gap, the widest value and the unit, if it shows one. */
         boolean holdsBoth(int width) {
-            Insets insets = getInsets();
-            return caption.getPreferredSize().width + px(2) + valueWidth() + unitWidth()
+            return holdsBoth(width, scale, grown, getInsets());
+        }
+
+        /** The same with these fonts and insets, whichever it has now. */
+        boolean holdsBoth(int width, float scale, float grown, Insets insets) {
+            Font[] fonts = fontsFor(scale, grown);
+            FontMetrics small = getFontMetrics(fonts[2]);
+            String shown = unit.getText();
+            return getFontMetrics(fonts[0]).stringWidth(caption.getText()) + VeCockpit.px(2, grown)
+                + getFontMetrics(fonts[1]).stringWidth(widest)
+                + (shown.isEmpty() ? 0 : small.stringWidth(shown) + VeCockpit.px(SMALL, grown))
                 <= width - insets.left - insets.right;
+        }
+
+        /** The size with these fonts and insets, whichever it has now. */
+        Dimension size(float scale, float grown, Insets insets, boolean inline) {
+            Font[] fonts = fontsFor(scale, grown);
+            FontMetrics label = getFontMetrics(fonts[0]);
+            FontMetrics big = getFontMetrics(fonts[1]);
+            FontMetrics small = getFontMetrics(fonts[2]);
+            int numbers = big.stringWidth(widest) + Math.max(small.stringWidth(unit.getText()),
+                small.stringWidth("kPa")) + VeCockpit.px(SMALL, grown);
+            int words = label.stringWidth(caption.getText());
+            int width = inline ? words + VeCockpit.px(GAP, grown) + numbers : Math.max(words, numbers);
+            int height = inline ? big.getHeight() : label.getHeight() + big.getHeight();
+            return new Dimension(insets.left + width + insets.right, insets.top + height + insets.bottom);
         }
 
         @Override
         public Dimension getPreferredSize() {
-            Insets insets = getInsets();
-            FontMetrics big = value.getFontMetrics(value.getFont());
-            Dimension label = caption.getPreferredSize();
-            int numbers = numbersWidth();
-            int width = inline ? label.width + px(GAP) + numbers : Math.max(label.width, numbers);
-            int height = inline ? big.getHeight() : label.height + big.getHeight();
-            return new Dimension(insets.left + width + insets.right, insets.top + height + insets.bottom);
+            return size(scale, grown, getInsets(), inline);
         }
 
         @Override
@@ -494,7 +552,7 @@ final class VeCockpit extends JPanel {
         }
 
         int columnWidth() {
-            return Math.max(px(NARROWEST), Math.min(widest(wide ? tenths : 0), room));
+            return Math.max(px(NARROWEST, grown(tenths)), Math.min(widest(tenths), room));
         }
 
         @Override
@@ -551,11 +609,10 @@ final class VeCockpit extends JPanel {
          */
         private int liveWidth() {
             if (flat()) {
-                return rpm.getPreferredSize().width + px(GAP) + load.getPreferredSize().width;
+                return tile(rpm, false).width + px(GAP, 1) + tile(load, false).width;
             }
-            FontMetrics metrics = counts.getFontMetrics(counts.getFont());
-            return Math.max(metrics.stringWidth(firstCounts(MOST)),
-                Math.max(rpm.getPreferredSize().width, load.getPreferredSize().width));
+            return Math.max(stripCounts().stringWidth(firstCounts(MOST)),
+                Math.max(tile(rpm, false).width, tile(load, false).width));
         }
 
         /**
@@ -565,37 +622,39 @@ final class VeCockpit extends JPanel {
          */
         int liveColumnHeight() {
             if (flat()) {
-                return Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
+                return Math.max(tile(rpm, false).height, tile(load, false).height);
             }
-            FontMetrics metrics = counts.getFontMetrics(counts.getFont());
-            return rpm.getPreferredSize().height + load.getPreferredSize().height + 2 * px(LIVE_GAP)
-                + COUNTS_LINES * metrics.getHeight();
+            return tile(rpm, false).height + tile(load, false).height + 2 * px(LIVE_GAP, 1)
+                + COUNTS_LINES * stripCounts().getHeight();
+        }
+
+        private FontMetrics stripCounts() {
+            Font base = VeStatusStrip.Row.base();
+            return counts.getFontMetrics(base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE));
         }
 
         /** The target boxes' width in a strip of this width. */
         private int stripTargetWidth(int width, int n) {
-            return (int) Math.min(n * px(VeCellTarget.WIDTH) + (n - 1) * px(VeCellTarget.GAP),
-                Math.max(n * px(VeCellTarget.MIN_WIDTH) * 0.75, width * STRIP_TARGET_SHARE));
+            return (int) Math.min(n * px(VeCellTarget.WIDTH, 1) + (n - 1) * px(VeCellTarget.GAP, 1),
+                Math.max(n * px(VeCellTarget.MIN_WIDTH, 1) * 0.75, width * STRIP_TARGET_SHARE));
         }
 
         /**
          * [tag:ve_sentence_lines] Tells the cards how wide each arrangement makes them, and the live numbers of the
-         * column whether both have their captions beside them.
+         * one that shows whether both have their captions beside them.
          */
         void measureCards() {
-            int column = columnWidth() - columnInsets.left - columnInsets.right;
-            int half = (column - px(GAP)) / 2;
-            boolean beside = !wide || rpm.holdsBoth(half) && load.holdsBoth(column - px(GAP) - half);
+            boolean beside = !wide || captionsBeside();
             rpm.inline = beside;
             load.inline = beside;
             int width = stripRoom > 0 ? stripRoom : getWidth();
-            if (width < px(STRIP_WHOLE_FROM)) {
-                cylinders.setWidths(column, 0, 0);
+            if (width < px(STRIP_WHOLE_FROM, 1)) {
+                cylinders.setWidths(columnInner(), grown(tenths), 0, 0);
                 return;
             }
             // As with two target boxes, so the lines stay when the second one shows or goes.
             int targets = stripTargetWidth(width, Math.max(2, target.targets().size()));
-            cylinders.setWidths(column, width - liveWidth() - 2 * px(GAP) - targets, width);
+            cylinders.setWidths(columnInner(), grown(tenths), width - liveWidth() - 2 * px(GAP, 1) - targets, width);
         }
 
         /** The strip's height: the cards, or the live numbers with the counts below when those are taller. */
@@ -618,7 +677,9 @@ final class VeCockpit extends JPanel {
                 int rpmWidth = Math.min(rpm.getPreferredSize().width, width);
                 rpm.setBounds(left, top, rpmWidth, tiles);
                 load.setBounds(left + rpmWidth + gap, top, Math.max(0, width - rpmWidth - gap), tiles);
+                // [tag:ve_few_rows] The counts are the first to give way: whole or not at all.
                 int countsHeight = counts.getPreferredSize().height;
+                counts.setVisible(top + tiles + countsHeight <= bottom);
                 counts.setBounds(left, Math.max(top + tiles, bottom - countsHeight), width, countsHeight);
                 int y = top + tiles + gap;
                 int room = counts.getY() - gap - y;
@@ -628,6 +689,7 @@ final class VeCockpit extends JPanel {
                 target.setBounds(left, y, width, shown ? room : 0);
                 return;
             }
+            counts.setVisible(true);
             if (wide) {
                 measureCards();
                 int tiles = Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);

@@ -1012,7 +1012,7 @@ public final class VeAutotunePane extends JPanel {
      * table's top edge never moves when a message appears, changes or goes. The checklist never covers the choices nor,
      * where there is room for both, the table's axis and first row: with less room than it needs it scrolls inside. The
      * result card stands where the checklist does, never beside it, scrolls inside the same way, and takes no part in
-     * the choice of the arrangement ([tag:ve_result_card]).
+     * the choice of the arrangement ([tag:ve_result_card]). {@link #pick} makes that choice.
      */
     private final class Body implements LayoutManager {
         /**
@@ -1020,6 +1020,16 @@ public final class VeAutotunePane extends JPanel {
          * 24-column table's, so that connecting does not switch the arrangement.
          */
         private int tableWidth = Math.round(TYPICAL_TABLE_WIDTH * VeCellTarget.unit());
+        /** What {@link #pick} says: the cockpit is the column at the right of the table. */
+        private boolean wide;
+        /** The cards are over the table at full width, the rest of the cockpit a narrow column beside it. */
+        private boolean low;
+        /** Then the choices do not fit beside that column: they are above both. */
+        private boolean across;
+        /** The table has fewer than {@link #FEW_ROWS} rows: see there. */
+        private boolean tight;
+        /** The height the arrangement leaves for the choices and the table while the messages say little. */
+        private int tableSpace;
 
         @Override
         public void addLayoutComponent(String name, Component comp) {
@@ -1054,51 +1064,45 @@ public final class VeAutotunePane extends JPanel {
             int width = parent.getWidth();
             int height = parent.getHeight();
             int gap = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP);
-            int messagesHeight = messagesHeight(width);
             // Close under the table, and close under the strip: on a low screen every row of the table counts.
             int small = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.SMALL);
-            int above = Math.max(0, height - messagesHeight - small);
-            readTableWidth();
-            // The column gives the table the room it needs, down to its narrowest.
-            cockpit.setRoom(width - gap - tableWidth);
-            cockpit.setStripRoom(width);
+            pick(width, height);
+            cockpit.setArrangement(wide, low);
+            tableView.setTight(tight);
             int side = cockpit.columnWidth();
             // The column takes the body's full height; the messages stay under the table.
-            boolean wide = VeCockpit.wideFor(VeAutotunePane.this.getWidth()) && tableWidth <= width - side - gap
-                && height >= cockpit.columnFloor(false);
-            if (wide) {
-                int messagesWidth = Math.max(0, width - side - gap);
-                messagesHeight = messagesHeight(messagesWidth);
-                above = Math.max(0, height - messagesHeight - small);
-                messages.setBounds(0, above + small, messagesWidth, messagesHeight);
-            } else {
-                messagesHeight = messagesHeight(width);
-                messages.setBounds(0, above + small, width, messagesHeight);
-            }
-            // Low as well as narrow: the strip would leave the table only a few rows. The cards then take the full
-            // width over the table with one sentence line, where every problem fits whole, and the live numbers, the
-            // target box and the counts a narrow column beside the table.
-            int stripSpace = above - cockpit.stripHeightWithCards() - small;
-            int sideSpace = above - statusStrip.inlineHeight() - small;
-            // [tag:ve_sentence_lines] In a font whose problems need more lines the strip takes the table's room: the
-            // caption of the choices then gives way, as it does wherever their row is short.
-            int choices = tableView.choicesWidth()
-                - (statusStrip.stripLines() > VeStatusStrip.SENTENCE_LINES ? tableView.captionWidth() : 0);
-            boolean low = !wide && stripSpace < tableView.heightFor(LOW_ROWS) && sideSpace > stripSpace
-                && sideSpace >= cockpit.sideFloor() && width - cockpit.sideWidth() - gap >= choices;
-            cockpit.setArrangement(wide, low);
+            int messagesWidth = wide ? Math.max(0, width - side - gap) : width;
+            giveLines(messagesWidth, width);
+            int messagesHeight = messagesHeight(messagesWidth);
+            int above = Math.max(0, height - messagesHeight - small);
+            messages.setBounds(0, above + small, messagesWidth, messagesHeight);
             int left = width;
             int y = 0;
+            // The choices' height where they are above the narrow column too and not in the table's own view.
+            int choices = 0;
+            if (!across) {
+                tableView.takeBar();
+            }
             if (wide) {
                 cockpit.setBounds(width - side, 0, side, height);
                 left = Math.max(0, width - side - gap);
             } else if (low) {
                 if (statusStrip.getParent() != body) {
-                    body.add(statusStrip);
+                    // First, so that in the lowest pane the cards lie over the messages and not under them.
+                    body.add(statusStrip, 0);
                 }
                 int cards = statusStrip.getPreferredSize().height;
                 statusStrip.setBounds(0, 0, width, cards);
                 y = cards + small;
+                if (across) {
+                    JComponent bar = tableView.bar();
+                    if (bar.getParent() != body) {
+                        body.add(bar);
+                    }
+                    choices = bar.getPreferredSize().height;
+                    bar.setBounds(0, y, width, choices);
+                    y += choices + tableView.choicesGap();
+                }
                 int column = cockpit.sideWidth();
                 cockpit.setBounds(width - column, y, column, Math.max(0, above - y));
                 left = Math.max(0, width - column - gap);
@@ -1107,15 +1111,18 @@ public final class VeAutotunePane extends JPanel {
                 cockpit.setBounds(0, 0, width, strip);
                 y = strip + small;
             }
+            // What the table's own view needs for its choices, if it has them, and its first row.
+            int firstRow = tableView.heightFor(ROWS_UNDER_CHECKLIST) - (across ? choices + tableView.choicesGap() : 0);
             if (introCard.isVisible()) {
                 // The checklist takes what the table's choices and first row leave; short of that, it keeps its
                 // caption row with Hide and a line, and the table keeps at least its choices.
-                int room = above - y - gap - tableView.heightFor(ROWS_UNDER_CHECKLIST);
+                int room = above - y - gap - firstRow;
                 int intro = Math.min(introCard.heightFor(left), room);
                 if (intro < introCard.getMinimumSize().height) {
                     // No room for both: before a session the checklist matters more than an empty table's first
                     // row, so it takes all but the choices.
-                    intro = Math.min(introCard.heightFor(left), above - y - gap - tableView.choicesHeight());
+                    intro = Math.min(introCard.heightFor(left), above - y - gap - tableView.choicesHeight()
+                        + choices);
                 }
                 intro = Math.max(0, intro);
                 introCard.setBounds(0, y, left, intro);
@@ -1126,11 +1133,85 @@ public final class VeAutotunePane extends JPanel {
                 // its title row and one line: the rest of its text scrolls. The table gets all that is left.
                 int room = Math.max(0, above - y - gap);
                 int card = Math.min(room, Math.min(resultCard.heightFor(left), Math.max(
-                    resultCard.getMinimumSize().height, room - tableView.heightFor(ROWS_UNDER_CHECKLIST))));
+                    resultCard.getMinimumSize().height, room - firstRow)));
                 resultCard.setBounds(0, y, left, card);
                 y += card + gap;
             }
             tableView.setBounds(0, y, left, Math.max(0, above - y));
+        }
+
+        /**
+         * [tag:ve_arrangement_choice] Where the cockpit goes in a body of this size. The choice follows from the pane's
+         * size, the font and its scale, the tables, and how high the actions and the Settings are; never from what
+         * shows now, what the cards and messages say or how many cells are counted. An arrangement picked by its own
+         * looks undoes itself at the next layout, and the cards would jump while live data comes in. So every measure
+         * here is that of the arrangement asked about, whichever shows.
+         */
+        private void pick(int width, int height) {
+            int gap = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP);
+            int small = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.SMALL);
+            readTableWidth();
+            // The column gives the table the room it needs, down to its narrowest.
+            cockpit.setRoom(width - gap - tableWidth);
+            cockpit.setStripRoom(width);
+            wide = VeCockpit.wideFor(VeAutotunePane.this.getWidth())
+                && tableWidth <= width - cockpit.columnWidth() - gap && height >= cockpit.columnFloor(false);
+            low = false;
+            across = false;
+            tight = false;
+            if (wide) {
+                return;
+            }
+            int above = height - leastMessages() - small;
+            int stripSpace = above - cockpit.stripHeightWithCards() - small;
+            int lowSpace = above - statusStrip.inlineHeight() - small;
+            int beside = width - cockpit.sideWidth() - gap;
+            // Low as well as narrow: the strip would leave the table only a few rows. The cards then take the full
+            // width over the table with one sentence line, where every problem fits whole, and the live numbers, the
+            // target box and the counts a narrow column beside the table.
+            // [tag:ve_sentence_lines] In a font whose problems need more lines the strip takes the table's room: the
+            // caption of the choices then gives way, as it does wherever their row is short.
+            int choices = tableView.usualChoicesWidth(statusStrip.stripLines() <= VeStatusStrip.SENTENCE_LINES);
+            low = stripSpace < tableView.heightFor(LOW_ROWS, width, false) && lowSpace > stripSpace
+                && lowSpace >= cockpit.sideFloor() && beside >= choices;
+            across = beside < tableView.leastChoicesWidth();
+            boolean tables = tableView.readableWidth() > 0;
+            if (!low && tables && statusStrip.inlineReadsWhole()
+                && stripSpace < tableView.heightFor(FEW_ROWS, width, false)) {
+                // [tag:ve_few_rows] Also where only the live numbers have room beside the table, if that leaves it a
+                // row, and in a pane so low that the strip would cut the cards.
+                low = lowSpace >= tableView.heightFor(1, across ? width : beside, true)
+                    || height < cockpit.stripHeightWithCards();
+            }
+            across &= low;
+            tableSpace = low ? lowSpace : stripSpace;
+            tight = tables && tableSpace < tableView.heightFor(FEW_ROWS, tableRoom(width), false);
+        }
+
+        /** The width of the choices where the cockpit is no column at the right. */
+        private int tableRoom(int width) {
+            return low && !across ? Math.max(0, width - cockpit.sideWidth()
+                - com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP)) : width;
+        }
+
+        /** [tag:ve_few_rows] The messages keep lines free only where the table has rows enough without them. */
+        private void giveLines(int messagesWidth, int width) {
+            int kept = messagesHeight(messagesWidth, true) - leastMessages();
+            boolean gives = !wide && tableSpace - kept < tableView.heightFor(FEW_ROWS, tableRoom(width), tight);
+            for (VeMessageArea area : new VeMessageArea[]{burnArea, sessionArea, messageArea}) {
+                area.setGivesWay(gives);
+            }
+        }
+
+        /** The messages' height at this width with the lines they keep free, or without. */
+        private int messagesHeight(int width, boolean kept) {
+            return burnArea.heightAt(width, kept) + sessionArea.heightAt(width, kept)
+                + messageArea.heightAt(width, kept);
+        }
+
+        /** The height the messages always take. */
+        private int leastMessages() {
+            return burnArea.leastHeight() + sessionArea.leastHeight() + messageArea.leastHeight();
         }
 
         /**
@@ -1188,20 +1269,30 @@ public final class VeAutotunePane extends JPanel {
         /**
          * The least height of the body: the cockpit (column, strip, or cards and column) whole, the messages, and
          * beside or under a strip the table's choices with its first row, and above that the result card's least height
-         * while it shows. The column runs beside the messages.
+         * while it shows. The column runs beside the messages. [tag:ve_arrangement_choice] It is that of the
+         * arrangement the body has at this height, not of the one it has now.
+         * @param most the body's height with the open Settings shut out
          */
-        int floor(int paneWidth) {
+        int floor(int width, int most) {
+            int gap = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP);
             int small = com.formdev.flatlaf.util.UIScale.scale(VeCockpit.SMALL);
-            int below = messages.getPreferredSize().height + small;
-            int table = tableView.heightFor(ROWS_UNDER_CHECKLIST) + (resultCard.isVisible()
-                ? resultCard.getMinimumSize().height + com.formdev.flatlaf.util.UIScale.scale(VeCockpit.GAP) : 0);
-            if (cockpit.isWide()) {
-                return Math.max(cockpit.columnFloor(keepsTarget()), below + table);
+            int result = resultCard.isVisible() ? resultCard.getMinimumSize().height + gap : 0;
+            pick(width, most);
+            if (wide) {
+                return Math.max(cockpit.columnFloor(keepsTarget()), messagesHeight(Math.max(0, width
+                    - cockpit.columnWidth() - gap), true) + small + tableView.heightFor(ROWS_UNDER_CHECKLIST,
+                    width - cockpit.columnWidth() - gap, false) + result);
             }
-            if (cockpit.isSide()) {
-                return statusStrip.getPreferredSize().height + small + Math.max(cockpit.sideFloor(), table) + below;
-            }
-            return cockpit.getPreferredSize().height + small + table + below;
+            int below = messagesHeight(width, true) + small;
+            boolean over = width - cockpit.sideWidth() - gap < tableView.leastChoicesWidth();
+            int choices = over ? tableView.choicesHeight(width, true) + tableView.choicesGap() : 0;
+            int table = tableView.heightFor(ROWS_UNDER_CHECKLIST, over ? width : width - cockpit.sideWidth() - gap,
+                over);
+            int least = statusStrip.inlineHeight() + small + Math.max(cockpit.sideFloor() + choices, table + result)
+                + below;
+            pick(width, least);
+            return low ? least : cockpit.stripHeightWithCards() + small + tableView.heightFor(ROWS_UNDER_CHECKLIST,
+                width, false) + result + below;
         }
     }
 
@@ -1263,6 +1354,14 @@ public final class VeAutotunePane extends JPanel {
      */
     static final int LOW_ROWS = 7;
 
+    /**
+     * [tag:ve_few_rows] With fewer rows than these left for the table in a pane that is not wide, everything but Stop,
+     * the cylinder cards, the live numbers and the messages gives way to the rows: the strip to the cards over the
+     * table also where the choices do not fit beside the narrow column, the legend's own row, and the lines that the
+     * messages keep free.
+     */
+    static final int FEW_ROWS = 2;
+
     /** Rows of the table that stay in view under the checklist; it scrolls inside rather than cover them. */
     static final int ROWS_UNDER_CHECKLIST = 1;
 
@@ -1274,8 +1373,9 @@ public final class VeAutotunePane extends JPanel {
     int keptForBody() {
         Insets insets = getInsets();
         int vgap = ((BorderLayout) getLayout()).getVgap();
-        return insets.top + actionsRow.getPreferredSize().height + vgap + ((Body) body.getLayout()).floor(getWidth())
-            + vgap + insets.bottom;
+        int others = insets.top + actionsRow.getPreferredSize().height + 2 * vgap + insets.bottom;
+        return others + ((Body) body.getLayout()).floor(getWidth() - insets.left - insets.right,
+            getHeight() - others - settingsSection.headerHeight());
     }
 
     /**

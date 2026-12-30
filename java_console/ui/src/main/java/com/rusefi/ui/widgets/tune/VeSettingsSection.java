@@ -177,8 +177,7 @@ final class VeSettingsSection extends JPanel {
                 }
                 int most = (int) (pane.getHeight() * MAX_SHARE);
                 // What the pane keeps for the rest: the cylinder cards are never cut for the settings.
-                int left = pane.getHeight() - kept.getAsInt() - header.getPreferredSize().height
-                    - ((BorderLayout) VeSettingsSection.this.getLayout()).getVgap();
+                int left = pane.getHeight() - kept.getAsInt() - headerHeight();
                 return new Dimension(size.width, Math.max(0, Math.min(size.height, Math.min(most, left))));
             }
 
@@ -215,6 +214,11 @@ final class VeSettingsSection extends JPanel {
 
     boolean isOpen() {
         return toggle.isSelected();
+    }
+
+    /** The height the open section takes at least: its line, and the space below it. */
+    int headerHeight() {
+        return header.getPreferredSize().height + ((BorderLayout) getLayout()).getVgap();
     }
 
     /** Opens or closes the section and remembers it. */

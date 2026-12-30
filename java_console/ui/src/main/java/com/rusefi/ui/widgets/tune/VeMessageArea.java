@@ -74,11 +74,27 @@ final class VeMessageArea extends JComponent {
      * {@link #setKeepsHeight} never fewer than it took before at this width.
      */
     int shownLines() {
+        return lines(getWidth() - getInsets().left - getInsets().right, !givesWay);
+    }
+
+    /** The height at this width, with the lines kept free or with those the text takes now. */
+    int heightAt(int width, boolean kept) {
+        Insets insets = getInsets();
+        return lines(width - insets.left - insets.right, kept) * getFontMetrics(getFont()).getHeight() + insets.top
+            + insets.bottom;
+    }
+
+    /** The height of the lines it always keeps. */
+    int leastHeight() {
+        Insets insets = getInsets();
+        return lines * getFontMetrics(getFont()).getHeight() + insets.top + insets.bottom;
+    }
+
+    private int lines(int width, boolean kept) {
         Font font = getFont();
-        int width = getWidth() - getInsets().left - getInsets().right;
         int needed = font == null || width <= 0 || text.isEmpty() ? lines
             : Math.max(lines, wrapped(getFontMetrics(font), width).size());
-        if (!keepsHeight || width <= 0) {
+        if (!keepsHeight || !kept || width <= 0) {
             return needed;
         }
         if (font != null && !reserveText.isEmpty()) {
@@ -109,6 +125,20 @@ final class VeMessageArea extends JComponent {
 
     /** See {@link #setKeepsHeight}. */
     private boolean keepsHeight;
+    /** See {@link #setGivesWay}. */
+    private boolean givesWay;
+
+    /**
+     * [tag:ve_few_rows] The space keeps no line free although {@link #setKeepsHeight} asks for it: what it shows needs
+     * the room of an empty line more. The text itself stays whole.
+     */
+    void setGivesWay(boolean givesWay) {
+        if (this.givesWay != givesWay) {
+            this.givesWay = givesWay;
+            revalidate();
+        }
+    }
+
     /**
      * The most lines the text took at each width: per width, because the pane's layout also asks the height at the
      * widths of the arrangements it does not pick, and that must not start the present width again.

@@ -183,6 +183,8 @@ final class VeTableView extends JPanel {
         setTip(lockButton, lockTip());
         // Disabled reads as disabled also on the dark theme, as the pane's other quiet buttons ([style]Button.veAction).
         lockButton.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE_CLASS, "veAction");
+        // [tag:ve_arrangement_choice] As wide as its text: "Unlock" in the look's least width would count as wider.
+        lockButton.putClientProperty(com.formdev.flatlaf.FlatClientProperties.MINIMUM_WIDTH, 0);
         lock.setEnabled(false);
         unlock.setEnabled(false);
         setTip(changedLegend, CHANGED_TIP);
@@ -215,8 +217,11 @@ final class VeTableView extends JPanel {
         }
         // One row when the choices and the whole legend fit, else two; marks coming and going never change that.
         choices = new JPanel(new ChoicesLayout());
+        SegmentedControl viewSwitch = new SegmentedControl(viewButtons.toArray(new JToggleButton[0]));
+        cylinderSwitch.setLayout(new SegmentRow());
+        viewSwitch.setLayout(new SegmentRow());
         choices.add(cylinderSwitch);
-        choices.add(new SegmentedControl(viewButtons.toArray(new JToggleButton[0])));
+        choices.add(viewSwitch);
         choices.add(caption);
         choices.add(lockButton);
         bar = new Bar(choices, legendPanel);
@@ -998,12 +1003,7 @@ final class VeTableView extends JPanel {
             anyText(widths, caption, Font.PLAIN, captionWidth(), USUAL_CAPTIONS);
             anyText(widths, lockButton, Font.PLAIN, textWidth(lockButton, Font.PLAIN),
                 (String) lock.getValue(Action.NAME), (String) unlock.getValue(Action.NAME));
-            for (VeCellGrid grid : grids.size() == 2 ? grids : Collections.<VeCellGrid>emptyList()) {
-                JToggleButton button = cylinders[grid.index];
-                // A segment keeps the room of its bold text.
-                anyText(widths, button, Font.BOLD, textWidth(button, Font.BOLD), grid.name,
-                    cylinderButtonText(grid.name, grid.table.getRowCount() * grid.table.getColumnCount()));
-            }
+            cylinderTexts(widths);
         }
         return widths;
     }
@@ -1046,6 +1046,59 @@ final class VeTableView extends JPanel {
         return ((Bar) bar).widestLegend();
     }
 
+    /**
+     * [tag:ve_arrangement_choice] {@link #choicesWidth} before any count stands on the cylinders' buttons, whatever
+     * they say now: an arrangement picked by it stays while the counts grow.
+     * @param withCaption with the VE view's, whichever view shows
+     */
+    int usualChoicesWidth(boolean withCaption) {
+        return bareChoices()[0] + (withCaption ? caption.getFontMetrics(caption.getFont()).stringWidth(captionText(
+            VeTableCells.View.VE, true, true)) : 0);
+    }
+
+    /** The width every button of the choices needs whatever the counts on them say; the caption has given way. */
+    int leastChoicesWidth() {
+        return bareChoices()[1] + views.get(VeTableCells.View.TODO).getPreferredSize().width;
+    }
+
+    /** The least and the most that {@link #choicesWidth} is without the caption. */
+    private int[] bareChoices() {
+        int now = choicesWidth() - captionWidth();
+        int[] widths = {now, now};
+        anyText(widths, lockButton, Font.PLAIN, textWidth(lockButton, Font.PLAIN), (String) lock.getValue(Action.NAME),
+            (String) unlock.getValue(Action.NAME));
+        widths[0] = widths[1];
+        cylinderTexts(widths);
+        return widths;
+    }
+
+    /** Takes the cylinders' buttons out of both widths; their names come in, alone and with the most counts. */
+    private void cylinderTexts(int[] widths) {
+        for (VeCellGrid grid : grids.size() == 2 ? grids : Collections.<VeCellGrid>emptyList()) {
+            JToggleButton button = cylinders[grid.index];
+            // A segment keeps the room of its bold text.
+            anyText(widths, button, Font.BOLD, textWidth(button, Font.BOLD), grid.name,
+                cylinderButtonText(grid.name, grid.table.getRowCount() * grid.table.getColumnCount()));
+        }
+    }
+
+    /** The segments of a switch side by side, as high as the switch: lower than usual where the rows are few. */
+    private static final class SegmentRow extends FlowLayout {
+        SegmentRow() {
+            super(FlowLayout.LEFT, 0, 0);
+        }
+
+        @Override
+        public void layoutContainer(Container target) {
+            super.layoutContainer(target);
+            Insets insets = target.getInsets();
+            for (Component segment : target.getComponents()) {
+                segment.setBounds(segment.getX(), insets.top, segment.getWidth(), Math.max(0, target.getHeight()
+                    - insets.top - insets.bottom));
+            }
+        }
+    }
+
     /** The choices in one row. Where the row is narrower than they are, only the caption gives way and ends in "...". */
     private final class ChoicesLayout extends FlowLayout {
         ChoicesLayout() {
@@ -1054,8 +1107,9 @@ final class VeTableView extends JPanel {
 
         @Override
         public void layoutContainer(Container target) {
-            int missing = preferredLayoutSize(target).width - target.getWidth();
-            if (missing <= 0) {
+            Dimension wanted = preferredLayoutSize(target);
+            int missing = Math.max(0, wanted.width - target.getWidth());
+            if (missing == 0 && wanted.height <= target.getHeight()) {
                 super.layoutContainer(target);
                 return;
             }
@@ -1068,7 +1122,8 @@ final class VeTableView extends JPanel {
                 }
                 Dimension size = part.getPreferredSize();
                 int width = part == caption ? Math.max(0, size.width - missing) : size.width;
-                part.setBounds(x, insets.top + (height - size.height) / 2, width, size.height);
+                int high = Math.min(height, size.height);
+                part.setBounds(x, insets.top + (height - high) / 2, width, high);
                 x += width + getHgap();
             }
         }
@@ -1081,13 +1136,52 @@ final class VeTableView extends JPanel {
 
     /** The height that shows the choices, the RPM axis and this many rows of one table whole. */
     int heightFor(int rows) {
-        int choices = bar.getPreferredSize().height;
+        return heightFor(rows, bar.getPreferredSize().height);
+    }
+
+    private int heightFor(int rows, int choices) {
         if (grids.isEmpty()) {
             return choices;
         }
         Insets insets = area.getInsets();
-        return choices + ((BorderLayout) getLayout()).getVgap() + insets.top + grids.get(0).heightFor(rows)
-            + insets.bottom;
+        return choices + choicesGap() + insets.top + grids.get(0).heightFor(rows) + insets.bottom;
+    }
+
+    /** [tag:ve_arrangement_choice] {@link #heightFor(int)} at this width, tight or not, whatever shows now. */
+    int heightFor(int rows, int width, boolean tight) {
+        return heightFor(rows, choicesHeight(width, tight));
+    }
+
+    /** {@link #choicesHeight()} at this width, tight or not, whatever shows now and whatever the texts say. */
+    int choicesHeight(int width, boolean tight) {
+        return ((Bar) bar).height(grids.isEmpty() || oneRowWidths()[1] <= width, tight);
+    }
+
+    /** The space between the choices and the table. */
+    int choicesGap() {
+        return ((BorderLayout) getLayout()).getVgap();
+    }
+
+    /**
+     * [tag:ve_few_rows] With only a few rows of the table in view its legend gives way to them where it has a row of
+     * its own, and the choices are no higher than the buttons beside them. The cells' hover texts still say all of it.
+     */
+    void setTight(boolean tight) {
+        ((Bar) bar).setTight(tight);
+    }
+
+    /**
+     * The choices and the legend, for the pane to place across the table and what stands beside it; {@link #takeBar}
+     * brings them back above the table alone.
+     */
+    JComponent bar() {
+        return bar;
+    }
+
+    void takeBar() {
+        if (bar.getParent() != this) {
+            add(bar, BorderLayout.NORTH, 0);
+        }
     }
 
     /** The tables the area shows now, in their order: one, or both in the "Both" view. */
@@ -1228,6 +1322,8 @@ final class VeTableView extends JPanel {
         private final JPanel legend;
         /** False while there are no tables: the legend then keeps no row of its own. */
         private boolean legendRow = true;
+        /** See {@link VeTableView#setTight}. */
+        private boolean tight;
 
         Bar(JComponent choices, JPanel legend) {
             super(null);
@@ -1284,14 +1380,23 @@ final class VeTableView extends JPanel {
             }
         }
 
+        void setTight(boolean tight) {
+            if (this.tight != tight) {
+                this.tight = tight;
+                revalidate();
+            }
+        }
+
         private boolean oneRow(int width) {
             return !legendRow || oneRowWidth() <= width;
         }
 
-        private int rowHeight() {
-            int height = choices.getPreferredSize().height;
-            for (Component mark : legend.getComponents()) {
-                height = Math.max(height, mark.getPreferredSize().height);
+        private int rowHeight(boolean tight) {
+            int height = Math.max(choices.getPreferredSize().height, legendHeight());
+            if (tight) {
+                Insets insets = cylinderSwitch.getInsets();
+                height = Math.min(height, Math.max(legendHeight(), insets.top + lockButton.getPreferredSize().height
+                    + insets.bottom));
             }
             return height;
         }
@@ -1309,11 +1414,15 @@ final class VeTableView extends JPanel {
         public Dimension getPreferredSize() {
             int width = getParent() == null || getParent().getWidth() <= 0 ? choices.getPreferredSize().width
                 + widestLegend() : getParent().getWidth();
-            return new Dimension(width, height(oneRow(width)));
+            return new Dimension(width, height(oneRow(width), tight));
         }
 
         private int height(boolean oneRow) {
-            return oneRow ? rowHeight() : rowHeight() + 4 + legendHeight();
+            return height(oneRow, false);
+        }
+
+        private int height(boolean oneRow, boolean tight) {
+            return oneRow || tight ? rowHeight(tight) : rowHeight(false) + 4 + legendHeight();
         }
 
         @Override
@@ -1324,7 +1433,7 @@ final class VeTableView extends JPanel {
         @Override
         public void doLayout() {
             int width = getWidth();
-            int row = rowHeight();
+            int row = rowHeight(tight);
             int left = Math.min(width, choices.getPreferredSize().width);
             boolean oneRow = oneRow(width);
             if (oneRow) {
@@ -1332,6 +1441,7 @@ final class VeTableView extends JPanel {
                 left = Math.min(width, Math.max(choicesWidth(), Math.min(left, width - shownLegend())));
             }
             choices.setBounds(0, 0, left, row);
+            legend.setVisible(oneRow || !tight);
             if (oneRow) {
                 legend.setBounds(left, 0, width - left, row);
             } else {

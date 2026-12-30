@@ -48,6 +48,11 @@ final class VeCellTarget extends JComponent {
      * the caption, so that the box keeps a usable height and no line below it runs over it.
      */
     static final int TIGHT_BOX = 24;
+    /**
+     * The box's least height at 100 %. Where even that has no room (the column beside the table on a low screen), the
+     * lines between the box and the status give way, so that no words are drawn over the cell.
+     */
+    static final int LEAST_BOX = 20;
 
     /** [tag:ve_both_done] Between the other cylinder's name and what is said of its cell. */
     private static final String OTHER = ": ";
@@ -800,6 +805,11 @@ final class VeCellTarget extends JComponent {
             below -= stateRow;
             stateRow = 0;
         }
+        boolean lowest = area.height - captionRow - below < px(LEAST_BOX);
+        if (lowest) {
+            below -= offsetsHeight;
+            offsetsHeight = 0;
+        }
         int top = area.y + captionRow;
         int bottom = area.y + area.height - below;
         // The neighbours' values at the edges only while the box keeps a fair size between them.
@@ -810,7 +820,7 @@ final class VeCellTarget extends JComponent {
         int labelWidth = edges ? edgeWidth : 0;
         int labelHeight = edges ? smallMetrics.getHeight() : 0;
         Rectangle box = new Rectangle(area.x + labelWidth, top + labelHeight,
-            Math.max(px(20), area.width - 2 * labelWidth), Math.max(px(20), bottom - top - 2 * labelHeight));
+            Math.max(px(20), area.width - 2 * labelWidth), Math.max(px(LEAST_BOX), bottom - top - 2 * labelHeight));
         // The value's band, the same for every value, and the cell beside it: at the top of the box, or at its left
         // where the box is low and wide (the strip above the table), so that the cell keeps a usable height.
         boolean side = box.width > 2 * box.height;
@@ -1057,6 +1067,10 @@ final class VeCellTarget extends JComponent {
             String said = g.getFontMetrics(smaller).stringWidth(calmed.stateText()) <= room
                 ? calmed.stateText() : calmed.shortStateText();
             paintState(g, calmed, said, area.x, y, area.width, swatch, pad, stateFont, base, stateMetrics, text);
+        }
+        if (lowest) {
+            paintStatus(g, target, area, bottom + pad, statusMetrics, statusFont);
+            return;
         }
         g.setFont(line);
         g.setColor(text);
