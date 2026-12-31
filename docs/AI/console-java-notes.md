@@ -1480,11 +1480,14 @@ save.
 
 Start pressed while the Burn of a Stop waits for the save keeps that Burn (`beginLive`): it goes when the save is
 answered or the 3 s since that Stop are over, with what live tuning wrote until then, and a clear that the new session
-begins does not hold it past them. A Burn sends the whole working tune, so it is every Burn asked for so far
-(`burnNow`): Stop and the button together burn once, and only a Burn that still waits for the last write of a stopped
-session or of Restore goes out after it. Closing the tab or the console drops a Burn that Stop still owes (it waits for
-the last write or for the save): the ECU's flash keeps the VE it had, and the console's exit question offers the Burn.
-Burning at once there could put a lowered VE under the old trims.
+begins does not hold it past them. Another Stop starts the 3 s anew, as its session may have cleared more trims. Where
+the link goes during the wait the Burn stays owed: the same ECU gets it on the next link, after the save or after the
+full 3 s there, also where it lacks the last write (`owedVeHere`); an ECU that restarted meanwhile runs its burned VE
+again and gets none. A Burn sends the whole working tune, so it is every Burn asked for so far (`burnNow`): Stop and the
+button together burn once, and only a Burn that still waits for the last write of a stopped session or of Restore goes
+out after it. Closing the tab or the console drops a Burn that Stop still owes (it waits for the last write or for the
+save): the ECU's flash keeps the VE it had, and the console's exit question offers the Burn. Burning at once there could
+put a lowered VE under the old trims.
 
 A save sent while the ECU may not have loaded its stored trims would write zeros over them. So it goes out only on the
 run of the ECU the zeros were written in (same connection, no restart seen), with fresh live data that shows no load
@@ -1492,10 +1495,11 @@ pending. On any other the trims are read first and count only once the load is p
 means that the zeros are there, and the save goes out. Most of them back means that the ECU restarted: nothing is left
 to save. If a changed VE was burned meanwhile, the line says that the old trims are back and how lean that can be, also
 after Restore starting VE: the cell the clear was for is lean with them on that VE too. It says to press Start, which
-clears them again, or with the setting off (`Facts.clears`) to switch it on first, and stays until such a Start or until
-a read shows them gone. "Took the command" is all the console knows: where the storage is not ready (USB holding the SD
-card) an acknowledged save may never land, and nothing on the main screen says so; live tuning clears the trims again
-where a cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
+clears them again, or with the setting off (`Facts.clears`) to switch it on first; while a session runs (`Facts.live`)
+it says nothing of Start, as the button reads Stop. It stays until a Start with the setting on or until a read shows
+them gone. "Took the command" is all the console knows: where the storage is not ready (USB holding the SD card) an
+acknowledged save may never land, and nothing on the main screen says so; live tuning clears the trims again where a
+cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
 `VeTrimClearUnsavedTest` runs each ending, the burn and a key cycle on `VeTrimRide`, whose ECU has a flash;
 `VeTrimClearSaveTest` has what is owed.
 

@@ -4564,6 +4564,8 @@ public final class VeAutotunePane extends JPanel {
     private void stopLive() {
         liveNote = null;
         endLive("Stopped.");
+        // [tag:ve_trim_clear_save_owed] Its Burn waits its own time: the session may have cleared more trims.
+        burnWaitsSince = Double.NaN;
         oweBurn();
         burnWhenTaken();
         // [tag:ve_result_card] Last: the Burn is asked for by now, and goes out after the last write.
@@ -4600,16 +4602,46 @@ public final class VeAutotunePane extends JPanel {
     private Object owedOn;
     @Nullable
     private byte[][] owedVe;
+    /** The VE the ECU's RAM held then: without the last write where that was still on its way. */
+    @Nullable
+    private byte[][] owedRam;
 
     private void oweBurn() {
         burnDue = true;
         owedOn = tuneUnread() ? null : ecu.connection();
         owedVe = veBytes(ecu.working());
+        owedRam = veBytes(ecu.ram());
     }
 
-    /** The working tune holds the VE the Burn is owed for, or it cannot tell. */
+    /**
+     * The working tune holds the VE the Burn is owed for, or it cannot tell. Over a new link Tuning takes in what the
+     * ECU holds: the same ECU may lack the last write, or a part of it; one that restarted runs its burned VE again, and
+     * there is nothing to burn.
+     */
     private boolean owedVeHere() {
-        return owedOn == null || owedOn != ecu.connection() || Arrays.deepEquals(owedVe, veBytes(ecu.working()));
+        byte[][] now = veBytes(ecu.working());
+        if (owedOn == null || Arrays.deepEquals(owedVe, now)) {
+            return true;
+        }
+        return owedOn != ecu.connection() && (now == null || ecu.connection() != null && eitherOf(now, owedVe, owedRam));
+    }
+
+    /** Each byte of the VE is the one of a or of b. */
+    private static boolean eitherOf(byte[][] now, @Nullable byte[][] a, @Nullable byte[][] b) {
+        if (a == null || b == null || a.length != now.length || b.length != now.length) {
+            return false;
+        }
+        for (int t = 0; t < now.length; t++) {
+            if (a[t].length != now[t].length || b[t].length != now[t].length) {
+                return false;
+            }
+            for (int i = 0; i < now[t].length; i++) {
+                if (now[t][i] != a[t][i] && now[t][i] != b[t][i]) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** The Burn that Stop or Restore owes waits for a write on its way: not for one that Manual write mode holds back. */
@@ -4706,6 +4738,11 @@ public final class VeAutotunePane extends JPanel {
     private void burnWhenTaken() {
         if (burnDue && !liveActive() && !owedVeHere()) {
             burnDue = false;
+        }
+        if (burnDue && owedOn != null && ecu.connection() == null) {
+            // The link went meanwhile: the Burn waits for the next one, and there its full time for the trims' save.
+            burnWaitsSince = Double.NaN;
+            return;
         }
         if (!burnDue || writer == null || tuneUnread() || burning() || writeBeforeBurn() || trimSaveFirst()) {
             return;
@@ -7273,6 +7310,11 @@ public final class VeAutotunePane extends JPanel {
             @Override
             public boolean clears() {
                 return rescueOn();
+            }
+
+            @Override
+            public boolean live() {
+                return liveActive();
             }
 
             @Override

@@ -43,6 +43,9 @@ class VeTrimClearUnsavedTest {
         + "cylinder reads lean.";
     private static final String SETTING_OFF = CAME_BACK + ", switch on \"Clear old ECU trims that starve a lean "
         + "cylinder\" and press Start.";
+    private static final String CLEARED_LIVE = CAME_BACK + ": live tuning clears them again where a cylinder reads lean.";
+    private static final String SETTING_OFF_LIVE = CAME_BACK + " and switch on \"Clear old ECU trims that starve a lean "
+        + "cylinder\".";
 
     /** What ends the clear before its save. */
     private interface Ending {
@@ -563,7 +566,10 @@ class VeTrimClearUnsavedTest {
         }
     }
 
-    /** With the setting off a Start clears nothing: the note says to switch it on, and stays until that was done. */
+    /**
+     * With the setting off a Start clears nothing: the note says to switch it on, and stays until that was done. While
+     * the session runs it does not say to press Start: the button reads Stop.
+     */
     @Test
     void withTheSettingOffTheNoteSaysToSwitchItOn() throws Exception, IniParsingException {
         on(ride -> {
@@ -574,9 +580,14 @@ class VeTrimClearUnsavedTest {
             start(ride);
             ride.hold(ROW, NEXT, 10);
             assertEquals(1 / (1 + TRIM), ride.lambda(REAR, ROW, NEXT), 0.02, "this Start cleared nothing");
-            assertEquals(SETTING_OFF, note(ride));
+            assertEquals(SETTING_OFF_LIVE, note(ride));
+            ride.rig.pane.settingsSection.rescue.setSelected(true);
+            ride.hold(ROW, NEXT, FRAME);
+            assertEquals(CLEARED_LIVE, note(ride));
+            ride.rig.pane.settingsSection.rescue.setSelected(false);
             ride.stop();
             ride.hold(ROW, COL, 2);
+            assertEquals(SETTING_OFF, note(ride));
             ride.rig.pane.settingsSection.rescue.setSelected(true);
             ride.hold(ROW, COL, 1);
             assertEquals(CLEARED_AT_START, note(ride));
@@ -797,6 +808,145 @@ class VeTrimClearUnsavedTest {
             assertEquals(1, ride.burns);
             tunesTheNeighbourAndStops(ride);
             assertRightAfterAKeyCycle(ride, "a clear of the new session: ");
+        });
+    }
+
+    /**
+     * A second Stop within the wait of the first: its burn waits its own 3 s, for the save of the trims the short
+     * session cleared too, and it is the only one.
+     */
+    @Test
+    void aSecondStopWaitsItsOwnTime() throws Exception, IniParsingException {
+        for (boolean answered : new boolean[]{false, true}) {
+            on(ride -> {
+                String at = answered ? "answered: " : "silent: ";
+                VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                ecu.holdSaves = true;
+                until(ride, VeTrimClear.Step.CHECKING, 9);
+                ride.stop();
+                double stopped = ride.rig.time;
+                ecu.trims[REAR][ROW][COL] = TRIM;
+                startAtOnce(ride);
+                int written = ecu.trimWrites.size();
+                for (int i = 0; i < 25 && ecu.trimWrites.size() == written; i++) {
+                    ride.hold(ROW, COL, FRAME);
+                }
+                assertEquals(written + 1, ecu.trimWrites.size(), at + "a second clear");
+                ride.stop();
+                double second = ride.rig.time;
+                assertTrue(second - stopped > 1 && second - stopped < 2.9, at + (second - stopped));
+                if (answered) {
+                    ecu.releaseSave();
+                    for (int i = 0; i < 25 && ecu.heldSaves.isEmpty(); i++) {
+                        ride.hold(ROW, COL, FRAME);
+                    }
+                    assertEquals(0, ride.burns, at + "the last zero is not saved yet");
+                    ecu.releaseSave();
+                    ride.hold(ROW, COL, 2 * FRAME);
+                    assertEquals(1, ride.burns, at);
+                    assertEquals(0, ride.flashTrims[REAR][ROW][COL], 0, at);
+                } else {
+                    ride.hold(ROW, COL, 2.8);
+                    assertEquals(0, ride.burns, at);
+                    ride.hold(ROW, COL, 0.4);
+                    assertEquals(1, ride.burns, at);
+                }
+                ride.hold(ROW, COL, 10);
+                assertEquals(1, ride.burns, at);
+            });
+        }
+    }
+
+    /**
+     * The link goes while the burn of Stop waits for the save. No burn goes into the dead link, which would refuse it:
+     * the same ECU gets its one burn once it is back, after the save or 3 s later. One that was switched off and on
+     * meanwhile runs its burned VE again, and gets none.
+     */
+    @Test
+    void aBurnThatWaitsOutlivesTheLink() throws Exception, IniParsingException {
+        for (String back : new String[]{"answers", "silent", "key cycle"}) {
+            on(ride -> {
+                List<String> refused = burnsOnlyOverALink(ride);
+                VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                ecu.saveAnswers = false;
+                until(ride, VeTrimClear.Step.CHECKING, 9);
+                ride.hold(ROW, COL, 2);
+                tunesTheNeighbour(ride);
+                ride.stop();
+                ride.hold(ROW, COL, 1);
+                ride.linkLost();
+                ride.hold(ROW, COL, 10);
+                assertEquals(0, ride.burns, back);
+                ecu.saveAnswers = !back.equals("silent");
+                if (back.equals("key cycle")) {
+                    ride.keyCycle();
+                } else {
+                    ride.linkBack();
+                }
+                if (back.equals("silent")) {
+                    ride.hold(ROW, COL, 2.8);
+                    assertEquals(0, ride.burns, back + ": its full time on the new link");
+                    ride.hold(ROW, COL, 0.5);
+                    assertEquals(1, ride.burns, back);
+                }
+                ride.hold(ROW, COL, 10);
+                assertEquals(back.equals("key cycle") ? 0 : 1, ride.burns, back);
+                assertEquals(new ArrayList<String>(), refused, back);
+                if (back.equals("answers")) {
+                    assertEquals("save", savesAndBurns(ride).get(savesAndBurns(ride).size() - 2), "the save goes first");
+                    assertRightAfterAKeyCycle(ride, "link lost while the burn waits: ");
+                }
+            });
+        }
+    }
+
+    /** As Tuning does, the ECU's burner refuses without a link; what it refused. */
+    private static List<String> burnsOnlyOverALink(VeTrimRide ride) {
+        List<String> refused = new ArrayList<>();
+        java.util.function.Consumer<com.opensr5.ConfigurationImage> burner = ride.rig.ecu.burner;
+        ride.rig.ecu.burner = burned -> {
+            if (ride.rig.ecu.connection == null) {
+                refused.add("burn at " + ride.rig.time);
+            } else {
+                burner.accept(burned);
+            }
+        };
+        return refused;
+    }
+
+    /**
+     * [tag:ve_burn] The last VE write is lost with the link, so the ECU is back without it: Tuning takes in what the ECU
+     * holds, and that is still the VE of the session, which its flash lacks. It gets the burn.
+     */
+    @Test
+    void anEcuWithoutTheLastWriteStillGetsTheBurn() throws Exception, IniParsingException {
+        on(ride -> {
+            List<String> refused = burnsOnlyOverALink(ride);
+            VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+            ride.hold(ROW, COL, 4);
+            tunesTheNeighbour(ride);
+            ride.needs[FRONT][ROW][NEXT] = 1.12;
+            ecu.upload = false;
+            for (int i = 0; i < 80 && !ride.rig.pane.writer.inFlight(); i++) {
+                ride.hold(ROW, NEXT, FRAME);
+            }
+            assertTrue(ride.rig.pane.writer.inFlight());
+            ride.rig.pane.start.doClick();
+            ride.hold(ROW, NEXT, 0.5);
+            assertEquals(0, ride.burns);
+            ride.linkLost();
+            ride.hold(ROW, NEXT, 12);
+            ecu.upload = true;
+            assertFalse(Arrays.equals(ecu.working.getContent(), ecu.ram.getContent()));
+            ecu.connection = new Object();
+            ecu.working = ecu.ram.clone();
+            ride.rig.link();
+            ride.rig.context.fireConfigImageChanged(ecu.working);
+            ride.rig.pane.refresh();
+            ride.hold(ROW, NEXT, 10);
+            assertEquals(1, ride.burns);
+            assertEquals(new ArrayList<String>(), refused);
+            assertRightAfterAKeyCycle(ride, "last write lost: ");
         });
     }
 

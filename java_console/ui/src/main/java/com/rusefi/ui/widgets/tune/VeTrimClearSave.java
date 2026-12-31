@@ -63,9 +63,14 @@ final class VeTrimClearSave {
             return 0;
         }
 
-        /** The operator lets live tuning clear old trims: a new Start clears the ones that came back. */
+        /** The operator lets live tuning clear old trims: it clears the ones that came back. */
         default boolean clears() {
             return true;
+        }
+
+        /** A session runs: the button reads Stop, so no text says to press Start. */
+        default boolean live() {
+            return false;
         }
 
         /** For the read after a restart or a reconnect, asked on the link's thread. */
@@ -389,11 +394,13 @@ final class VeTrimClearSave {
         + "back, and the engine can run up to %s lean with them.";
     static final String CAME_BACK = "The ECU restarted before it saved the cleared trims: the old ones are back, and the "
         + "engine can run up to %s lean with them. ";
-    /** After {@link #CAME_BACK}, by {@link Facts#clears}. */
+    /** After {@link #CAME_BACK}, by {@link Facts#clears}; the last two while a session runs ({@link Facts#live}). */
     static final String START_CLEARS = "Stay off high load and press Start: live tuning clears them again where a "
         + "cylinder reads lean.";
     static final String SWITCH_ON = "Stay off high load, switch on \"" + VeSettingsSection.RESCUE_TEXT
         + "\" and press Start.";
+    static final String LIVE_CLEARS = "Stay off high load: live tuning clears them again where a cylinder reads lean.";
+    static final String LIVE_SWITCH_ON = "Stay off high load and switch on \"" + VeSettingsSection.RESCUE_TEXT + "\".";
 
     /** What the tab says of a save that is late, or of old trims that came back; null for nothing. */
     @Nullable
@@ -405,7 +412,7 @@ final class VeTrimClearSave {
             return fails > 0 ? NOT_SAVED : NOT_YET;
         }
         return back.isEmpty() ? null : String.format(Locale.ROOT, CAME_BACK, lean(back))
-            + (facts.clears() ? START_CLEARS : SWITCH_ON);
+            + (facts.live() ? facts.clears() ? LIVE_CLEARS : LIVE_SWITCH_ON : facts.clears() ? START_CLEARS : SWITCH_ON);
     }
 
     /** How lean the largest of the old trims makes a cylinder whose VE is right. */
