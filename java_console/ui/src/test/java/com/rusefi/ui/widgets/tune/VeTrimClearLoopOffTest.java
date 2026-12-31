@@ -3,6 +3,7 @@ package com.rusefi.ui.widgets.tune;
 import com.rusefi.ini.reader.IniParsingException;
 import org.junit.jupiter.api.Test;
 
+import javax.swing.JTable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -715,6 +716,51 @@ class VeTrimClearLoopOffTest {
                     assertSaysNotRead(ride, "after Stop: ");
                 }
             });
+        }
+    }
+
+    /**
+     * [tag:ve_locked_fit] The read-back failed, and the engine runs on after Stop. With a locked cell and a tune that
+     * learns trims the tab reads the trims again for that cell's line, and every text about the clear goes by that read.
+     */
+    @Test
+    void aReadForALockedCellShowsWhatTheClearDid() throws Exception, IniParsingException {
+        for (boolean kept : new boolean[]{true, false}) {
+            clearing(ride -> {
+                VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                JTable grid = ride.rig.pane.tableView.grids.get(REAR).table;
+                grid.changeSelection(grid.getRowCount() - 1, 1 + 4, false, false);
+                ride.rig.pane.tableView.lock.actionPerformed(null);
+                for (int row = 0; row < VeTrimRide.ROWS; row++) {
+                    for (int col = 0; col < VeTrimRide.COLS; col++) {
+                        ecu.trims[REAR][row][col] = row == 0 || col < 2 ? -0.02 : -0.15;
+                    }
+                }
+                ecu.trimWritesHold = kept;
+                ecu.afterTrimWrite = () -> ecu.readWorks = false;
+                ride.hold(PANE_ROW, PANE_COL, 8);
+                ride.stop();
+                assertSaysNotRead(ride, "after Stop: ");
+                assertEquals("Front: no cell changed. Old ECU trims may have been cleared: they were not read back.",
+                    stopped(ride));
+                ecu.readWorks = true;
+                int reads = ecu.reads;
+                ride.hold(PANE_ROW, PANE_COL, 12);
+                ride.upToDate();
+                assertTrue(ecu.reads > reads, "read for the locked cell, the engine still runs");
+                String details = details(ride);
+                assertFalse(details.contains("not read since the last clear"), details);
+                assertTrue(details.contains(kept ? "Now: 9 of 9 still at 0 or above -0.5 %."
+                    : "Now: 9 of 9 back below -0.5 % (largest -15 %): the ECU did not keep the clear."), details);
+                String largest = details.substring(details.indexOf("Largest negative trims"));
+                assertTrue(largest.contains(kept ? ": Rear -2 % at " : ": Rear -15 % at "), largest);
+                assertEquals("Front: no cell changed. " + (kept ? "Old ECU trims were cleared." : "Nothing was changed."),
+                    stopped(ride));
+                assertEquals(kept ? "Done - move on: Average on target · band ± 2 %" : "Trim -15 % holds it - Move trims: "
+                    + "Average on target · band ± 2 % · ECU trim -15 %", box(ride));
+                assertEquals(!kept, ride.hover(REAR, PANE_ROW, PANE_COL).contains("ECU trim -15.0 %"),
+                    ride.hover(REAR, PANE_ROW, PANE_COL));
+            }, VeTrimRide.With.LEARNING);
         }
     }
 

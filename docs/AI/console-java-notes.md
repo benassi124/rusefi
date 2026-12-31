@@ -1545,10 +1545,17 @@ stops the frames; `VeMinusTrimHighLoadTest` has what the engine and the tab do, 
 
 Where a negative trim stays because no clear can run, a red lean card says no more fuel is coming, with
 "the ECU's learned trim takes 15 % out here" as the reason (`VeAutotunePane.leanByLeftTrim`), and "adding fuel" only
-where a richer write that ends the lean reading is due, a clear can begin, or the trim does not explain the reading: it
-is named only while the mean of the last 1 s of lambda over target (`VeLiveGuard.meanLeanness`) times (1 + trim) is under
-1.04. A cell that was right and turns lean by its VE gets its richer write only once its average has followed, and one
-frame alone would make the words flicker. The target box of a cell that is Done then says "Trim -15 % holds it -
+where a richer write of more than 4 % is due, a clear can begin, or the trim does not explain the reading. A smaller
+write can end a reading just above the limit of 15 % (up to about 19 %), but the cylinder stays lean by nearly the whole
+trim, so the card still says to end the pull. The trim explains the reading while the cylinder would be about right
+without it (`VeLiveGuard.rightWithoutTrim`): the mean of the last 1 s of lambda over target, times (1 + trim), is under
+1.02, and from then on until it reaches 1.06. One limit in place of the two makes the words change about once a second
+where the VE is 3 to 5 % lean and the readings scatter by 3 %; 1.03 and 1.05 are too close together for that. It is kept
+over every frame, not only while the card is red, so the card starts with the right words. The target is the one live
+tuning aims at, target / (IAT x CLT) ([tag:ve_effective_target]), not the richer one the warning itself goes by: with an
+IAT coefficient of 0.95 a right cell reads 5 % over the table's target and gets no fuel, and with 1.04 a cell whose VE is
+7 % lean reads 3 % over it and does. A cell that was right and turns lean by its VE gets its richer write only once its
+average has followed. The target box of a cell that is Done then says "Trim -15 % holds it -
 Move trims", or "- move on" where the ECU gives the trim back by itself or under a VE override
 (`VeTableCells.Source.leftTrim`), live and after Stop; the counts and the To do view still take the cell as done. With
 closed loop correcting, or where the cylinder reads within "Leave alone within" with the trim, the box stays "Done -
@@ -1560,7 +1567,9 @@ nothing until the trims are read again, by whatever read comes first (`VeTrimCle
 ECU trims may have been cleared: they were not read back.", Details says "not read back" with no "Now:" for that
 clear and "not read since the last clear." for the largest negative trims, and the box and the hover show no trim for its
 cells. A running session asks for
-that read by itself. A clear that was read back and found refused keeps "Nothing was changed.".
+that read by itself. The read for a locked cell's line counts too ([tag:ve_locked_fit]), and what the texts say of the
+clears goes by the newest read of either kind (`VeAutotunePane.newestTrims`). A clear that was read back and found
+refused keeps "Nothing was changed.".
 
 **Effective target.** [tag:ve_effective_target] Because F counts the IAT and CLT coefficients as intended fuel, live
 tuning aims at lambda = target / (IAT x CLT): the tune's temperature enrichment stays on top of the VE, so with 4 %

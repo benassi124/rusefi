@@ -861,6 +861,77 @@ class VeMinusTrimHighLoadTest {
         }
     }
 
+    /**
+     * No clear can run, the VE is a little lean on top of the trim, and the acceleration enrichment of a long pull
+     * keeps the readings from teaching: nothing is written for 40 s, and the red card keeps its words although the
+     * readings scatter by 3 %.
+     */
+    @Test
+    void aVeThatIsALittleLeanTooDoesNotFlipTheRedCardsWords() throws Exception, IniParsingException {
+        for (double trim : new double[]{-0.125, -0.15}) {
+            for (double lean : new double[]{1.03, 1.04, 1.05}) {
+                for (int seed = 1; seed <= 3; seed++) {
+                    Random random = new Random(seed);
+                    String at = "trim " + trim + ", " + lean + ", seed " + seed + ": ";
+                    noClear(trim, ride -> {
+                        ride.channels.put("tpsAccelFuel", 1.0);
+                        List<String> red = redTexts(ride, 40, () -> lean + 0.03 * random.nextGaussian(), () -> false);
+                        assertEquals(0, ride.rig.ecu.edits, at + "no VE write");
+                        assertFalse(red.isEmpty(), at);
+                        assertTrue(red.size() <= 4, at + red.size() + " texts in 40 s: " + red);
+                    });
+                }
+            }
+        }
+    }
+
+    /** A live session on an ECU with this trim in the rear cylinder's cells, which no clear takes away. */
+    private static void noClear(double trim, VeTrimRide.Body body) throws Exception, IniParsingException {
+        VeTrimRide.on(0, 2, ride -> {
+            ride.rig.ecu.trims = new double[][][]{VeAutotuneTestModel.trims(trim), VeAutotuneTestModel.trims(0)};
+            ride.rig.ecu.keepArmedTaken = () -> { };
+            ride.start();
+            body.run(ride);
+        }, VeTrimRide.With.LEARNING, VeTrimRide.With.RESCUE, VeTrimRide.With.RESCUE_OFF);
+    }
+
+    /** The tune's fuel for the air's temperature, as every frame shows it from now on. */
+    private static void airCorrection(VeTrimRide ride, double iat) {
+        ride.channels.put(VeMapChannels.IAT_COEFFICIENT, iat);
+        ride.channels.put("totalFuelCorrection", iat);
+    }
+
+    /**
+     * [tag:ve_effective_target] Whether the VE is right without the trim goes by the target live tuning aims at. Where
+     * the air's temperature takes fuel out (IAT 0.95, 0.90) a right cell reads 5 and 11 % over the target table without the
+     * trim, and no fuel is coming for it.
+     */
+    @Test
+    void anIatCorrectionThatTakesFuelOutPromisesNoFuelToARightCell() throws Exception, IniParsingException {
+        for (double iat : new double[]{0.95, 0.90}) {
+            noClear(-0.15, ride -> {
+                airCorrection(ride, iat);
+                List<String> red = redTexts(ride, 30, () -> 1 / iat, () -> false);
+                assertEquals(0, ride.rig.ecu.edits, "right: no VE write");
+                assertEquals(Collections.singletonList(VeAutotunePane.LEAN_NO_MORE), red, "IAT " + iat);
+                assertRedCardNamesTheTrim(ride, "15");
+            });
+        }
+    }
+
+    /** With IAT 1.04 a cell whose VE is 7 % lean reads 3 % over the target table without the trim: its fuel is coming. */
+    @Test
+    void anIatCorrectionThatAddsFuelDoesNotHideThatFuelIsComing() throws Exception, IniParsingException {
+        noClear(-0.15, ride -> {
+            airCorrection(ride, 1.04);
+            double before = ride.ve(REAR, PANE_HIGH, PANE_COL);
+            List<String> red = redTexts(ride, 30, () -> 1.07 / 1.04, () -> ride.ve(REAR, PANE_HIGH, PANE_COL) > before);
+            assertEquals(Collections.singletonList(VeAutotunePane.LEAN_ADDING), red);
+            assertTrue(ride.ve(REAR, PANE_HIGH, PANE_COL) > 1.05 * before,
+                before + " -> " + ride.ve(REAR, PANE_HIGH, PANE_COL));
+        });
+    }
+
     /** The tab with a trim that adds fuel, a record as {@link #recordOfAPlusTrimTheCellEndsRichByTheTrim}. */
     @Test
     void recordOfAPlusTrimTheTabSaysDoneBesideARichCard() throws Exception, IniParsingException {

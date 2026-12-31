@@ -276,7 +276,8 @@ public final class VeAutotunePane extends JPanel {
     /**
      * [tag:ve_locked_fit] A read of the ECU's learned trims for the lines of locked cells ({@link #readLockedTrims}),
      * newer than {@link #trims}; null when there is none. After Stop what the views show of the session's other cells
-     * goes by it too ({@link #newerTrims}, [tag:ve_after_stop]); nothing that learns, writes, plans or moves does.
+     * goes by it too ({@link #newerTrims}, [tag:ve_after_stop]), and so does what the texts say of the session's trim
+     * clears ({@link #newestTrims}); nothing that learns, writes, plans or moves does.
      */
     @Nullable
     private LockedTrims lockedTrims;
@@ -3047,6 +3048,10 @@ public final class VeAutotunePane extends JPanel {
                 lockedTrimsAskedAt = now() - LIVE_TRIM_SECONDS + LIVE_TRIM_WANTED_SECONDS;
             } else if (read != null) {
                 lockedTrims = new LockedTrims(read, connection, restarts, atRun);
+                if (trimClear != null) {
+                    // [tag:ve_lean_rescue] Like any other read, it shows what the session's clears did.
+                    trimClear.trimsRead();
+                }
                 tableView.takeCellsAgain();
             }
         }, () -> live && liveUploadWaits || ecu.working() != tune);
@@ -3111,6 +3116,12 @@ public final class VeAutotunePane extends JPanel {
     @Nullable
     private double[][] newerTrims(VeAutotune tune) {
         return lockedTrims == null || readsTrimsLive() ? null : bankOf(lockedTrims.read, tune);
+    }
+
+    /** [tag:ve_after_stop] The newest read of the ECU's trims, whichever it is; for the texts that say what it shows. */
+    @Nullable
+    private double[][][] newestTrims() {
+        return lockedTrims == null || readsTrimsLive() ? trims : lockedTrims.read;
     }
 
     /** Reads the learned trims for the preview; Apply reads them again. */
@@ -4917,11 +4928,12 @@ public final class VeAutotunePane extends JPanel {
         return false;
     }
 
-    /** The clear's bank as read last, null where it was not read since the clear's zeros went out. */
+    /** The clear's bank in the newest read, null where it was not read since the clear's zeros went out. */
     @Nullable
     private double[][] bankRead(VeTrimClear.Record clear) {
-        return trims == null || clear.unread() || clear.bank < 1 || clear.bank > trims.length ? null
-            : trims[clear.bank - 1];
+        double[][][] read = newestTrims();
+        return read == null || clear.unread() || clear.bank < 1 || clear.bank > read.length ? null
+            : read[clear.bank - 1];
     }
 
     /** What the not-burned line asks for, from the record ([tag:ve_trim_move]). */
@@ -6819,17 +6831,17 @@ public final class VeAutotunePane extends JPanel {
     static final String LEAN_WHY_TRIM = "the ECU's learned trim takes %s %% out here";
 
     /**
-     * [tag:ve_trim_clear_loop_off] The trim explains a lean reading where the cylinder would read no leaner than this
-     * without it: wide enough for readings that move about their target. A richer write of no more than this does not
-     * end the lean reading, so it is not worth saying "adding fuel" for.
+     * [tag:ve_trim_clear_loop_off] A richer write of no more than this is not worth saying "adding fuel" for where the
+     * trim makes the cylinder lean: it can end a reading just above {@link VeLiveGuard#LEAN_SHARE}, but the cylinder
+     * stays lean by nearly the whole trim, so the card still says to end the pull.
      */
-    static final double LEAN_BY_TRIM = 0.04;
+    static final double SMALL_WRITE = 0.04;
 
     /**
-     * [tag:ve_trim_clear_loop_off] {@link #LEAN_WHY_TRIM} where no fuel that ends it is coming to the cell although its
-     * cylinder runs lean: without the ECU's trim the readings of the last second are right, so no such write will
-     * follow, and no trim clear can take the trim away. Null where that fuel is coming, or the VE makes it lean too: a
-     * cell that was right until now gets its richer write only once its average has followed.
+     * [tag:ve_trim_clear_loop_off] {@link #LEAN_WHY_TRIM} where no fuel that takes the lean away is coming to the cell:
+     * without the ECU's trim its cylinder reads about right ({@link VeLiveGuard#rightWithoutTrim}), so no more than a
+     * small write will follow, and no trim clear can take the trim away. Null where that fuel is coming, or the VE
+     * makes it lean too: a cell that was right until now gets its richer write only once its average has followed.
      */
     @Nullable
     private String leanByLeftTrim(int t, int row, int col) {
@@ -6839,7 +6851,7 @@ public final class VeAutotunePane extends JPanel {
             return null;
         }
         VeCellProposal cell = writer.session.proposal(t, row, col);
-        if (cell.newVe > cell.oldVe * (1 + LEAN_BY_TRIM) || !(guard.meanLeanness(t) * (1 + trim) < 1 + LEAN_BY_TRIM)) {
+        if (cell.newVe > cell.oldVe * (1 + SMALL_WRITE) || !guard.rightWithoutTrim(t)) {
             return null;
         }
         return String.format(Locale.ROOT, LEAN_WHY_TRIM, VeTableCells.amount(-trim * 100));
@@ -7378,25 +7390,26 @@ public final class VeAutotunePane extends JPanel {
 
     /** Per table the three most negative trims of the last read, with where they are. */
     private String largestNegativeTrims() {
-        if (trims == null) {
+        double[][][] read = newestTrims();
+        if (read == null) {
             return "not read.";
         }
         List<String> parts = new ArrayList<>();
         for (Preview preview : previews) {
             VeAutotune tune = preview.tune;
             int bank = tune.trimBank;
-            if (bank < 1 || bank > trims.length || trims[bank - 1].length != tune.ve.y.length) {
+            if (bank < 1 || bank > read.length || read[bank - 1].length != tune.ve.y.length) {
                 continue;
             }
+            double[][] bankTrims = read[bank - 1];
             List<int[]> cells = new ArrayList<>();
             for (int row = 0; row < tune.ve.y.length; row++) {
-                for (int col = 0; col < tune.ve.x.length && col < trims[bank - 1][row].length; col++) {
-                    if (trims[bank - 1][row][col] < VeLeanRescue.CLEAR_BELOW) {
+                for (int col = 0; col < tune.ve.x.length && col < bankTrims[row].length; col++) {
+                    if (bankTrims[row][col] < VeLeanRescue.CLEAR_BELOW) {
                         cells.add(new int[]{row, col});
                     }
                 }
             }
-            double[][] bankTrims = trims[bank - 1];
             cells.sort((a, b) -> Double.compare(bankTrims[a[0]][a[1]], bankTrims[b[0]][b[1]]));
             StringBuilder part = new StringBuilder(VeTableView.cylinderName(tune.ve.title)).append(' ');
             if (cells.isEmpty()) {
