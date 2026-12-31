@@ -63,6 +63,11 @@ final class VeTrimClearSave {
             return 0;
         }
 
+        /** The operator lets live tuning clear old trims: a new Start clears the ones that came back. */
+        default boolean clears() {
+            return true;
+        }
+
         /** For the read after a restart or a reconnect, asked on the link's thread. */
         default BooleanSupplier giveWay() {
             return () -> false;
@@ -244,11 +249,13 @@ final class VeTrimClearSave {
     }
 
     /**
-     * A new session, which deals with trims that came back itself.
+     * A new session, which clears trims that came back itself where the operator lets it.
      * @param sameFirmware the ECU has the firmware of the one the zeros went to; else they are another ECU's
      */
     void sessionStarts(boolean sameFirmware) {
-        back.clear();
+        if (!sameFirmware || facts.clears()) {
+            back.clear();
+        }
         if (!sameFirmware) {
             owed.clear();
             settled();
@@ -380,9 +387,13 @@ final class VeTrimClearSave {
     /** After {@link #NOT_SAVED} once the VE was burned without it. */
     static final String IF_SWITCHED_OFF = " If you must switch off, stay off high load afterwards: the old trims may be "
         + "back, and the engine can run up to %s lean with them.";
-    static final String CAME_BACK = "The ECU restarted before it saved the cleared trims: the old ones are back, on a VE "
-        + "burned without them, so the engine can run up to %s lean. Stay off high load and press Start: live tuning "
-        + "clears them again where a cylinder reads lean.";
+    static final String CAME_BACK = "The ECU restarted before it saved the cleared trims: the old ones are back, and the "
+        + "engine can run up to %s lean with them. ";
+    /** After {@link #CAME_BACK}, by {@link Facts#clears}. */
+    static final String START_CLEARS = "Stay off high load and press Start: live tuning clears them again where a "
+        + "cylinder reads lean.";
+    static final String SWITCH_ON = "Stay off high load, switch on \"" + VeSettingsSection.RESCUE_TEXT
+        + "\" and press Start.";
 
     /** What the tab says of a save that is late, or of old trims that came back; null for nothing. */
     @Nullable
@@ -393,7 +404,8 @@ final class VeTrimClearSave {
             }
             return fails > 0 ? NOT_SAVED : NOT_YET;
         }
-        return back.isEmpty() ? null : String.format(Locale.ROOT, CAME_BACK, lean(back));
+        return back.isEmpty() ? null : String.format(Locale.ROOT, CAME_BACK, lean(back))
+            + (facts.clears() ? START_CLEARS : SWITCH_ON);
     }
 
     /** How lean the largest of the old trims makes a cylinder whose VE is right. */

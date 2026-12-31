@@ -1464,25 +1464,38 @@ saved, the next key cycle puts the old trim on top of it, and the cylinder runs 
 lean). Old trims on the old VE are safe, and so are zeros on either VE. So `VeTrimClearSave`, which belongs to the pane
 and outlives clear and session, owes the save from the first 0 that may have gone out until the ECU took a save command
 sent after the last one, however the clear ended: read-back failed or late, Stop, a pause, an engine stop, the setting
-switched off, a lost link. It sends as soon as no VE write goes first (`Facts.free`), live or stopped, with the tab
-hidden and in Manual write mode too, as a save changes no tune; at most that one short command is ahead of a VE write.
-Without an answer in 3.5 s it asks again after 5, 10, 20, 40 and then every 60 s.
+switched off, a lost link. What is owed is kept in memory only: a tab or console that closes makes at most one last try,
+burns nothing and does not wait for the answer, and a console that starts again knows nothing of it. The save goes out
+as soon as no VE write goes first (`Facts.free`), live or stopped, with the tab hidden and in Manual write mode too, as
+a save changes no tune; at most that one short command is ahead of a VE write. Without an answer in 3.5 s the tab asks
+again after 5, 10, 20, 40 and then every 60 s.
 
 Every Burn of the tab (Stop, Restore starting VE, "Burn to ECU") waits for that save first
-(`VeAutotunePane.trimSaveFirst`), usually some tenths of a second, at most 3 s: the command queue waits as long for the
-ECU's answer, so none comes later. Then the Burn goes without it and the save stays owed. Tuning's own Burn knows
-nothing of it. The one exception is a VE that trims were moved into and that is not burned yet
+(`VeAutotunePane.trimSaveFirst`), usually some tenths of a second and at most 3 s, as long as the command queue gives
+the ECU to answer. Then the Burn goes without it and the save stays owed; a save that went out later, or whose answer
+comes later, lands after the Burn. The one exception is a VE that trims were moved into and that is not burned yet
 (`VeAutotunePane.movedUnburned`, [tag:ve_trim_move]): saved first, a key cycle would bring back the VE from before the
-move without its trims, so there the Burn goes first and the save follows it.
+move without its trims, so there the Burn goes first and the save follows it. Tuning's own Burn knows nothing of the
+save.
+
+Start pressed while the Burn of a Stop waits for the save keeps that Burn (`beginLive`): it goes when the save is
+answered or the 3 s since that Stop are over, with what live tuning wrote until then, and a clear that the new session
+begins does not hold it past them. A Burn sends the whole working tune, so it is every Burn asked for so far
+(`burnNow`): Stop and the button together burn once, and only a Burn that still waits for the last write of a stopped
+session or of Restore goes out after it. Closing the tab or the console drops a Burn that Stop still owes (it waits for
+the last write or for the save): the ECU's flash keeps the VE it had, and the console's exit question offers the Burn.
+Burning at once there could put a lowered VE under the old trims.
 
 A save sent while the ECU may not have loaded its stored trims would write zeros over them. So it goes out only on the
 run of the ECU the zeros were written in (same connection, no restart seen), with fresh live data that shows no load
-pending. On any other the trims are read first and count only once the load is proven. Most of the cells still at 0 means
-that the zeros are there, and the save goes out. Most of them back means that the ECU restarted: nothing is left to save.
-If a changed VE was burned meanwhile, the line says that the old trims are back and how lean that can be, until the next
-Start or until a read shows them gone. "Took the command" is all the console knows: where the storage is not ready (USB
-holding the SD card) an acknowledged save may never land, and nothing on the main screen says so; live tuning clears the
-trims again where a cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
+pending. On any other the trims are read first and count only once the load is proven. Most of the cells still at 0
+means that the zeros are there, and the save goes out. Most of them back means that the ECU restarted: nothing is left
+to save. If a changed VE was burned meanwhile, the line says that the old trims are back and how lean that can be, also
+after Restore starting VE: the cell the clear was for is lean with them on that VE too. It says to press Start, which
+clears them again, or with the setting off (`Facts.clears`) to switch it on first, and stays until such a Start or until
+a read shows them gone. "Took the command" is all the console knows: where the storage is not ready (USB holding the SD
+card) an acknowledged save may never land, and nothing on the main screen says so; live tuning clears the trims again
+where a cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
 `VeTrimClearUnsavedTest` runs each ending, the burn and a key cycle on `VeTrimRide`, whose ECU has a flash;
 `VeTrimClearSaveTest` has what is owed.
 
@@ -2219,11 +2232,11 @@ live write is through, also where the ECU never took it, and after the save that
 most 3 s ([tag:ve_trim_clear_save_owed]). In Manual write mode it does not wait for a write that is held
 back: the Burn sends the working tune to the RAM first, that write and any other unsent edit included. Restore starting
 VE with no session live always burns once the ECU took its write; in Manual write mode both wait for Auto. An edit, Undo
-or a loaded tune that changes the VE while a Burn is still owed drops that Burn (`VeAutotunePane.burnWhenTaken`): none
-of them ever sends one. The tab's "Burn to ECU" button is on whenever the ECU is
-connected, its tune is read and taken in, and no Burn runs (`VeAutotunePane.mayBurn`), live or stopped, and live tuning runs
-on through the link's silence. A link counts as connected from the moment its port opens, while the working tune is
-still the one of the ECU before: until the tab has seen the new ECU's tune and Tuning has taken it in
+or a loaded tune that changes the VE while a Burn is still owed drops that Burn (`VeAutotunePane.burnWhenTaken`, and
+`tuneChanged` in a session started meanwhile): none of them ever sends one. The tab's "Burn to ECU" button is on whenever
+the ECU is connected, its tune is read and taken in, and no Burn runs (`VeAutotunePane.mayBurn`), live or stopped, and
+live tuning runs on through the link's silence. A link counts as connected from the moment its port opens, while the
+working tune is still the one of the ECU before: until the tab has seen the new ECU's tune and Tuning has taken it in
 (`VeAutotunePane.tuneUnread`), the button and Restore are off, and an owed Burn waits. Tuning alone knows the second:
 `TuningPane.tuneLink` is the link its working tune was read from or written to, set wherever a tune comes to belong to
 a link and never to "the link connected now"; `TuningPane.holdsConnectedTune` compares it with the connected link, and

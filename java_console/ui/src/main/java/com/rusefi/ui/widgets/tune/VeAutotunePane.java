@@ -874,7 +874,12 @@ public final class VeAutotunePane extends JPanel {
         });
     }
 
-    /** Ends live tuning as Stop does, drops a Start that waits for the move, and rests. */
+    /**
+     * Ends live tuning as Stop does, drops a Start that waits for the move, and rests. A Burn that Stop still owes is
+     * dropped: the ECU's flash keeps the VE it had, and the console's exit question offers the Burn. Burning here, ahead
+     * of a save the ECU has not answered, could put a lowered VE under the old trims
+     * ([tag:ve_trim_clear_save_owed]).
+     */
     private void closed(String why) {
         hidden = true;
         burnDue = false;
@@ -1785,6 +1790,10 @@ public final class VeAutotunePane extends JPanel {
             }
         }
         VeTuneChange change = VeTuneChange.of(ini, names, targets, axes, seen, image);
+        if (liveActive() && change.veChanged) {
+            // [tag:ve_burn] A Burn that the Stop before this session still owes was asked for the VE before.
+            burnDue = false;
+        }
         if (liveActive() && change.veChanged && (reviewSeen || context.isTuneReviewInProgress())) {
             // The VE came from a file: the session's start and limits say nothing about it, and Restore would write
             // the old start over the loaded tune. The session is gone; only why it ended stays.
@@ -4463,7 +4472,8 @@ public final class VeAutotunePane extends JPanel {
      * @param askedAt when they were asked for, on {@link #liveClock}
      */
     private void beginLive(boolean[] chosen, double now, @Nullable double[][][] startTrims, double askedAt) {
-        burnDue = false;
+        // [tag:ve_trim_clear_save_owed] The Burn of a Stop that only waits for the trims' save still goes.
+        burnDue &= !Double.isNaN(burnWaitsSince) && owedVeHere();
         List<VeAutotune> tunes = tunes();
         writer = new VeLiveWriter(new VeLiveSession(tunes, chosen, baseline, limits, trimsCounted()), ecu);
         editedAfterStop = false;
@@ -4596,6 +4606,17 @@ public final class VeAutotunePane extends JPanel {
         owedOn = tuneUnread() ? null : ecu.connection();
         owedVe = veBytes(ecu.working());
     }
+
+    /** The working tune holds the VE the Burn is owed for, or it cannot tell. */
+    private boolean owedVeHere() {
+        return owedOn == null || owedOn != ecu.connection() || Arrays.deepEquals(owedVe, veBytes(ecu.working()));
+    }
+
+    /** The Burn that Stop or Restore owes waits for a write on its way: not for one that Manual write mode holds back. */
+    private boolean writeBeforeBurn() {
+        return writer != null && writer.inFlight() && (restoring() || !ecu.manualWrite());
+    }
+
     /** The connection a Burn of this tab is out on; null while none is. */
     @Nullable
     private Object burnLink;
@@ -4659,8 +4680,13 @@ public final class VeAutotunePane extends JPanel {
         burnNow();
     }
 
-    /** {@link #burnTune} once nothing goes before it. */
+    /**
+     * {@link #burnTune} once nothing goes before it. It burns the working tune, so it is every Burn asked for so far:
+     * only one that a stopped session's or Restore's last write still keeps waiting goes out after it.
+     */
     private void burnNow() {
+        burnWaits = null;
+        burnDue &= writeBeforeBurn() && !writer.active();
         burnLink = ecu.connection();
         ecu.burn(why -> {
             burnLink = null;
@@ -4675,15 +4701,13 @@ public final class VeAutotunePane extends JPanel {
      * no Burn of this tab runs and the save that trim clears owe went first ({@link #trimSaveFirst}). Stop burns as well
      * where the ECU never took the last write, and does not wait for one that Manual write mode holds back: a Burn sends
      * the working tune itself. An edit, Undo or a loaded tune that changes the VE meanwhile drops the Burn: it was asked
-     * for the VE before.
+     * for the VE before. Live tuning's own writes in a session started meanwhile do not ({@link #tuneChanged} tells).
      */
     private void burnWhenTaken() {
-        if (burnDue && owedOn != null && owedOn == ecu.connection()
-                && !Arrays.deepEquals(owedVe, veBytes(ecu.working()))) {
+        if (burnDue && !liveActive() && !owedVeHere()) {
             burnDue = false;
         }
-        if (!burnDue || writer == null || tuneUnread() || burning()
-                || writer.inFlight() && (restoring() || !ecu.manualWrite()) || trimSaveFirst()) {
+        if (!burnDue || writer == null || tuneUnread() || burning() || writeBeforeBurn() || trimSaveFirst()) {
             return;
         }
         burnDue = false;
@@ -4696,8 +4720,9 @@ public final class VeAutotunePane extends JPanel {
     }
 
     /**
-     * [tag:ve_trim_clear_save_owed] A Burn of this tab waits at most this long for the save that trim clears owe: the
-     * console's command queue waits as long for the ECU's answer to it, so none comes later.
+     * [tag:ve_trim_clear_save_owed] A Burn of this tab waits at most this long for the save that trim clears owe: as
+     * long as the console's command queue gives the ECU to answer it. A save that went out later, or whose answer comes
+     * later, lands after the Burn.
      */
     static final double BURN_WAITS_SECONDS = 3;
     /** Since when a Burn waits for that save; NaN while none does. */
@@ -7243,6 +7268,11 @@ public final class VeAutotunePane extends JPanel {
             @Override
             public int restarts() {
                 return loadProof.restarts();
+            }
+
+            @Override
+            public boolean clears() {
+                return rescueOn();
             }
 
             @Override

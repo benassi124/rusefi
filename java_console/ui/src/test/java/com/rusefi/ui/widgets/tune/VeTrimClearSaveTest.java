@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 import static com.rusefi.ui.widgets.tune.VeAutotuneTestModel.trims;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -122,6 +123,29 @@ class VeTrimClearSaveTest {
         answers.get(0).accept(true);
         assertNull(later.saved);
         assertTrue(save.owes());
+    }
+
+    /**
+     * A save sent after a restart covers the zeros of this run of the ECU, not those from before it: whether they are
+     * still there only a read tells, and here the old trims are back.
+     */
+    @Test
+    void aSaveCoversOnlyTheZerosOfItsOwnRunOfTheEcu() {
+        VeTrimClear.Record first = cleared();
+        save.burned();
+        restarts++;
+        VeTrimClear.Record second = cleared();
+        save.send(ok -> { });
+        answers.get(0).accept(true);
+        assertTrue(second.saved);
+        assertNull(first.saved);
+        assertTrue(save.owes());
+        ecu.trims[0] = trims(-0.125);
+        at(10);
+        assertTrue(first.lost);
+        assertFalse(save.owes());
+        assertEquals(1, ecu.saves);
+        assertNotNull(save.note());
     }
 
     /**

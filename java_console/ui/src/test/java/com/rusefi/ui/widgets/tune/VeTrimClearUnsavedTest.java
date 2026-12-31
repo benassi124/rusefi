@@ -37,6 +37,12 @@ class VeTrimClearUnsavedTest {
         + "on: the tab asks again by itself.";
     private static final String NOT_SAVED_BURNED = NOT_SAVED + " If you must switch off, stay off high load afterwards: "
         + "the old trims may be back, and the engine can run up to 14 % lean with them.";
+    private static final String CAME_BACK = "The ECU restarted before it saved the cleared trims: the old ones are back, "
+        + "and the engine can run up to 14 % lean with them. Stay off high load";
+    private static final String CLEARED_AT_START = CAME_BACK + " and press Start: live tuning clears them again where a "
+        + "cylinder reads lean.";
+    private static final String SETTING_OFF = CAME_BACK + ", switch on \"Clear old ECU trims that starve a lean "
+        + "cylinder\" and press Start.";
 
     /** What ends the clear before its save. */
     private interface Ending {
@@ -66,6 +72,13 @@ class VeTrimClearUnsavedTest {
         ride.rig.ecu.link = null;
         ride.start();
         ride.rig.ecu.link = new VeApplySequenceTest.FakeEcu.Link(PIECE, () -> ride.rig.time);
+    }
+
+    /** Start pressed now, without the second {@link #start} idles before it. */
+    private static void startAtOnce(VeTrimRide ride) {
+        ride.rig.ecu.link = null;
+        ride.rig.pane.start.doClick();
+        assertTrue(ride.rig.pane.liveActive());
     }
 
     /** The engine at the lean cell until the clear is in this step, with this many cells written. */
@@ -489,22 +502,84 @@ class VeTrimClearUnsavedTest {
     @Test
     void trimsThatComeBackOnABurnedVeAreSaid() throws Exception, IniParsingException {
         on(ride -> {
-            ride.rig.ecu.saveAnswers = false;
-            until(ride, VeTrimClear.Step.CHECKING, 9);
-            ride.hold(ROW, COL, 2);
-            tunesTheNeighbour(ride);
-            ride.stop();
-            ride.hold(ROW, COL, 4);
-            assertEquals(1, ride.burns);
-            ride.keyCycle();
-            ride.rig.ecu.saveAnswers = true;
+            comeBackOnABurnedVe(ride);
             int saves = ride.rig.ecu.saves;
             ride.hold(ROW, COL, 5);
             assertEquals(saves, ride.rig.ecu.saves);
             assertEquals(1 / (1 + TRIM), ride.lambda(REAR, ROW, NEXT), 0.01, "lean: the save never came");
-            assertEquals("The ECU restarted before it saved the cleared trims: the old ones are back, on a VE burned "
-                + "without them, so the engine can run up to 14 % lean. Stay off high load and press Start: live tuning "
-                + "clears them again where a cylinder reads lean.", note(ride));
+            assertEquals(CLEARED_AT_START, note(ride));
+            start(ride);
+            assertEquals("", note(ride));
+            ride.hold(ROW, NEXT, 10);
+            assertEquals(1, ride.lambda(REAR, ROW, NEXT), 0.02, "as said");
+        });
+    }
+
+    /** The save never came, the VE was burned without it, and a key cycle brought the old trims back. */
+    private static void comeBackOnABurnedVe(VeTrimRide ride) {
+        ride.rig.ecu.saveAnswers = false;
+        until(ride, VeTrimClear.Step.CHECKING, 9);
+        ride.hold(ROW, COL, 2);
+        tunesTheNeighbour(ride);
+        ride.stop();
+        ride.hold(ROW, COL, 4);
+        assertEquals(1, ride.burns);
+        ride.keyCycle();
+        ride.rig.ecu.saveAnswers = true;
+    }
+
+    /**
+     * Restore starting VE and its burn put the neighbour right again with its old trim; the cell that needs no trim
+     * stays as lean as the note says. Restored while the save was still owed, before the key cycle, it is the same.
+     */
+    @Test
+    void afterRestoringTheStartTheNoteIsStillTrue() throws Exception, IniParsingException {
+        for (boolean before : new boolean[]{false, true}) {
+            on(ride -> {
+                ride.rig.ecu.saveAnswers = false;
+                until(ride, VeTrimClear.Step.CHECKING, 9);
+                ride.hold(ROW, COL, 2);
+                tunesTheNeighbour(ride);
+                ride.stop();
+                ride.hold(ROW, COL, 4);
+                assertEquals(1, ride.burns);
+                if (!before) {
+                    ride.keyCycle();
+                    ride.hold(ROW, COL, 2);
+                    assertEquals(CLEARED_AT_START, note(ride));
+                }
+                ride.rig.pane.restore.doClick();
+                ride.hold(ROW, COL, 5);
+                assertEquals(2, ride.burns);
+                if (before) {
+                    ride.keyCycle();
+                    ride.hold(ROW, COL, 2);
+                }
+                String at = "restored " + (before ? "before" : "after") + " the key cycle";
+                assertEquals(1, ride.lambda(REAR, ROW, NEXT), 0.01, at);
+                assertEquals(1 / (1 + TRIM), ride.lambda(REAR, ROW, COL), 0.01, at);
+                assertEquals(CLEARED_AT_START, note(ride), at);
+            });
+        }
+    }
+
+    /** With the setting off a Start clears nothing: the note says to switch it on, and stays until that was done. */
+    @Test
+    void withTheSettingOffTheNoteSaysToSwitchItOn() throws Exception, IniParsingException {
+        on(ride -> {
+            comeBackOnABurnedVe(ride);
+            ride.rig.pane.settingsSection.rescue.setSelected(false);
+            ride.hold(ROW, COL, 2);
+            assertEquals(SETTING_OFF, note(ride));
+            start(ride);
+            ride.hold(ROW, NEXT, 10);
+            assertEquals(1 / (1 + TRIM), ride.lambda(REAR, ROW, NEXT), 0.02, "this Start cleared nothing");
+            assertEquals(SETTING_OFF, note(ride));
+            ride.stop();
+            ride.hold(ROW, COL, 2);
+            ride.rig.pane.settingsSection.rescue.setSelected(true);
+            ride.hold(ROW, COL, 1);
+            assertEquals(CLEARED_AT_START, note(ride));
             start(ride);
             assertEquals("", note(ride));
             ride.hold(ROW, NEXT, 10);
@@ -532,6 +607,34 @@ class VeTrimClearUnsavedTest {
             ride.engineStops();
             assertEquals("", note(ride));
         });
+    }
+
+    /**
+     * The read that a reconnect makes the save wait for stops between its pieces once live tuning has a write to send:
+     * on a slow link no VE write waits longer than three pieces, whenever in that read it falls due. The cylinder gets
+     * lean by its VE when the link is lost, so the write is due soon after the ECU is back.
+     */
+    @Test
+    void theReadAfterAReconnectGivesWayToAVeWrite() throws Exception, IniParsingException {
+        double slow = 0.25;
+        for (int lost = 12; lost <= 22; lost++) {
+            double seconds = lost * FRAME;
+            on(ride -> {
+                until(ride, VeTrimClear.Step.WRITING, 5);
+                ride.linkLost();
+                ride.needs[REAR][ROW][COL] = 1.12;
+                ride.hold(ROW, COL, seconds);
+                VeApplySequenceTest.FakeEcu.Link link = new VeApplySequenceTest.FakeEcu.Link(slow, () -> ride.rig.time);
+                ride.rig.ecu.link = link;
+                ride.linkBack();
+                ride.hold(ROW, COL, 12);
+                assertFalse(link.uploads.isEmpty());
+                for (double[] upload : link.uploads) {
+                    assertTrue(upload[1] - upload[0] <= 3 * slow + 1e-6, "link lost for " + seconds + " s: a VE write waited "
+                        + (upload[1] - upload[0]) + " s");
+                }
+            });
+        }
     }
 
     // --- The burn ---
@@ -613,6 +716,220 @@ class VeTrimClearUnsavedTest {
             assertEquals(1, ride.burns);
             ride.hold(ROW, COL, 0.4);
             assertEquals(2, ride.burns);
+        });
+    }
+
+    /**
+     * Start pressed while the burn of Stop waits for the save: that burn still goes, once, when the save is answered or
+     * 3 s after that Stop, with what live tuning wrote meanwhile, and the new session runs on.
+     */
+    @Test
+    void aStartWhileTheBurnWaitsKeepsTheBurn() throws Exception, IniParsingException {
+        for (boolean answered : new boolean[]{false, true}) {
+            on(ride -> {
+                String at = answered ? "answered: " : "silent: ";
+                VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                ecu.saveAnswers = answered;
+                ecu.holdSaves = answered;
+                until(ride, VeTrimClear.Step.WRITING, 1);
+                ride.needs[FRONT][ROW][COL] = 1.2;
+                until(ride, VeTrimClear.Step.CHECKING, 9);
+                ride.stop();
+                ride.hold(ROW, COL, 0.3);
+                int edits = ecu.edits;
+                startAtOnce(ride);
+                ride.hold(ROW, COL, 2.5);
+                assertEquals(0, ride.burns, at);
+                assertTrue(ecu.edits > edits, at + "live tuning wrote the front's VE");
+                if (answered) {
+                    ecu.releaseSave();
+                    ecu.holdSaves = false;
+                }
+                ride.hold(ROW, COL, answered ? 0.15 : 0.5);
+                assertEquals(1, ride.burns, at);
+                assertTrue(ride.rig.pane.liveActive(), at);
+                ride.hold(ROW, COL, 10);
+                assertEquals(1, ride.burns, at);
+                assertTrue(ride.rig.pane.liveActive(), at);
+                ecu.saveAnswers = true;
+                ride.hold(ROW, COL, 12);
+                tunesTheNeighbourAndStops(ride);
+                assertRightAfterAKeyCycle(ride, at);
+            });
+        }
+    }
+
+    /**
+     * The same, and the new session clears another trim before the burn went: the burn waits for that save too, but not
+     * past the 3 s after Stop.
+     */
+    @Test
+    void aClearOfTheNewSessionDoesNotHoldTheBurnLonger() throws Exception, IniParsingException {
+        on(ride -> {
+            VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+            ecu.holdSaves = true;
+            until(ride, VeTrimClear.Step.CHECKING, 9);
+            ride.stop();
+            double stopped = ride.rig.time;
+            ecu.trims[REAR][ROW][COL] = TRIM;
+            startAtOnce(ride);
+            int written = ecu.trimWrites.size();
+            for (int i = 0; i < 25 && ecu.trimWrites.size() == written; i++) {
+                ride.hold(ROW, COL, FRAME);
+            }
+            assertEquals(written + 1, ecu.trimWrites.size(), "a second clear");
+            assertTrue(ride.rig.time - stopped < 2.9, "within the 3 s: " + (ride.rig.time - stopped));
+            assertEquals(0, ride.burns);
+            // The answer to the first save, which the new zero came after.
+            ecu.releaseSave();
+            ecu.holdSaves = true;
+            while (ride.rig.time - stopped < 2.85) {
+                ride.hold(ROW, COL, FRAME);
+                assertEquals(0, ride.burns, "at " + (ride.rig.time - stopped));
+            }
+            ride.hold(ROW, COL, 0.4);
+            assertEquals(1, ride.burns);
+            ecu.holdSaves = false;
+            while (!ecu.heldSaves.isEmpty()) {
+                ecu.releaseSave();
+            }
+            ride.hold(ROW, COL, 10);
+            assertEquals(1, ride.burns);
+            tunesTheNeighbourAndStops(ride);
+            assertRightAfterAKeyCycle(ride, "a clear of the new session: ");
+        });
+    }
+
+    /** An edit of the VE in the new session drops the burn that still waits, as after a Stop alone. */
+    @Test
+    void anEditInTheNewSessionDropsTheBurnThatWaits() throws Exception, IniParsingException {
+        on(ride -> {
+            VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+            ecu.saveAnswers = false;
+            until(ride, VeTrimClear.Step.CHECKING, 9);
+            ride.stop();
+            start(ride);
+            ride.hold(ROW, COL, 0.5);
+            ecu.link = null;
+            ecu.edit(image -> image.getByteBuffer(18, 2).putShort((short) 555));
+            ride.rig.context.fireConfigImageChanged(ecu.working);
+            ride.rig.pane.refresh();
+            ride.hold(ROW, COL, 10);
+            assertTrue(ride.rig.pane.liveActive());
+            assertEquals(0, ride.burns);
+        });
+    }
+
+    /** Stop and the tab's button, in either order, while the save is owed: one burn has everything. */
+    @Test
+    void stopAndTheButtonBurnOnce() throws Exception, IniParsingException {
+        for (boolean answered : new boolean[]{false, true}) {
+            for (int order = 0; order < (answered ? 4 : 3); order++) {
+                int n = order;
+                on(ride -> {
+                    String at = (answered ? "answered, " : "silent, ")
+                        + new String[]{"Stop, then Burn", "Burn, then Stop", "Stop, Start, then Burn",
+                            "Burn, the answer, Stop at once"}[n];
+                    VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                    ecu.saveAnswers = answered;
+                    ecu.holdSaves = answered;
+                    until(ride, VeTrimClear.Step.CHECKING, 9);
+                    if (n == 1 || n == 3) {
+                        ride.rig.pane.burn.doClick();
+                    } else {
+                        ride.stop();
+                    }
+                    ride.hold(ROW, COL, 0.5);
+                    if (n == 3) {
+                        ecu.releaseSave();
+                        ecu.holdSaves = false;
+                        ride.stop();
+                        assertEquals(1, ride.burns, at);
+                        ride.hold(ROW, COL, 15);
+                        assertEquals(1, ride.burns, at);
+                        return;
+                    }
+                    if (n == 1) {
+                        ride.stop();
+                    } else if (n == 2) {
+                        start(ride);
+                    }
+                    if (n != 1) {
+                        assertTrue(ride.rig.pane.burn.isEnabled(), at);
+                        ride.rig.pane.burn.doClick();
+                    }
+                    ride.hold(ROW, COL, 0.5);
+                    assertEquals(0, ride.burns, at);
+                    if (answered) {
+                        ecu.releaseSave();
+                        ecu.holdSaves = false;
+                    }
+                    ride.hold(ROW, COL, 15);
+                    assertEquals(1, ride.burns, at);
+                });
+            }
+        }
+    }
+
+    /**
+     * The button's burn goes while the last write of Stop is still on its way: Stop's own burn follows that write. In
+     * Manual write mode nothing waits for a write that is held back, as the burn sends it: one burn there.
+     */
+    @Test
+    void theButtonsBurnLeavesTheOneThatWaitsForAWrite() throws Exception, IniParsingException {
+        for (boolean manual : new boolean[]{false, true}) {
+            on(ride -> {
+                VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                ecu.saveAnswers = false;
+                ride.hold(ROW, COL, 1.2);
+                ride.needs[FRONT][ROW][COL] = 1.12;
+                until(ride, VeTrimClear.Step.WRITING, 1);
+                ecu.upload = false;
+                for (int i = 0; i < 80 && !ride.rig.pane.writer.inFlight(); i++) {
+                    ride.hold(ROW, COL, FRAME);
+                }
+                ride.stop();
+                ecu.manual = manual;
+                assertTrue(ride.rig.pane.writer.inFlight());
+                ride.rig.pane.burn.doClick();
+                ride.hold(ROW, COL, 3.3);
+                assertEquals(1, ride.burns, "manual " + manual);
+                ecu.upload = true;
+                ecu.manual = false;
+                ecu.write();
+                ride.hold(ROW, COL, 5);
+                assertEquals(manual ? 1 : 2, ride.burns, "manual " + manual);
+            });
+        }
+    }
+
+    /** The same in a session started meanwhile, with a live write on its way: the button's burn has the VE of Stop. */
+    @Test
+    void theButtonsBurnInTheNewSessionIsTheOneOfStopToo() throws Exception, IniParsingException {
+        on(ride -> {
+            VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+            ecu.saveAnswers = false;
+            until(ride, VeTrimClear.Step.WRITING, 1);
+            ride.needs[FRONT][ROW][COL] = 1.2;
+            until(ride, VeTrimClear.Step.CHECKING, 9);
+            ride.stop();
+            double stopped = ride.rig.time;
+            startAtOnce(ride);
+            ecu.upload = false;
+            for (int i = 0; i < 25 && !ride.rig.pane.writer.inFlight(); i++) {
+                ride.hold(ROW, COL, FRAME);
+            }
+            assertTrue(ride.rig.pane.writer.inFlight());
+            assertTrue(ride.rig.time - stopped < 2.9, "within the 3 s: " + (ride.rig.time - stopped));
+            ride.rig.pane.burn.doClick();
+            assertEquals(0, ride.burns);
+            ride.hold(ROW, COL, stopped + 3.3 - ride.rig.time);
+            assertEquals(1, ride.burns);
+            assertTrue(ride.rig.pane.writer.inFlight());
+            ecu.upload = true;
+            ecu.write();
+            ride.hold(ROW, COL, 5);
+            assertEquals(1, ride.burns);
         });
     }
 
