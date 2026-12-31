@@ -207,6 +207,12 @@ public final class VeAutotunePane extends JPanel {
     private double trimClearShownUntil = Double.NEGATIVE_INFINITY;
     /** The newest clear's line, or "". */
     private String trimClearLine = "";
+    /** The clear that line is of, said again each time it shows: its save may come later; null for another line. */
+    @Nullable
+    private VeTrimClear.Record trimClearShown;
+    /** The run of the ECU that line is about: after a restart it may not be true any more. */
+    @Nullable
+    private EcuRun trimClearRun;
     /** A clear's line stays this long. */
     static final double TRIM_CLEAR_SHOW_SECONDS = 30;
     /**
@@ -788,7 +794,7 @@ public final class VeAutotunePane extends JPanel {
      * that Stop still owes goes out first.
      */
     private void restIfHiddenAndIdle() {
-        if (hidden && !tunesLive() && !startReading() && !burnDue && burnWaits == null) {
+        if (hidden && !tunesLive() && !startReading() && !burnDue && burnWaits == null && !clearSave.owes()) {
             timer.stop();
             removeListener();
         }
@@ -889,6 +895,7 @@ public final class VeAutotunePane extends JPanel {
             updateButtons();
             updateApply();
         }
+        clearSave.last();
         timer.stop();
         removeListener();
         cockpit.target.setGliding(false);
@@ -2801,6 +2808,7 @@ public final class VeAutotunePane extends JPanel {
 
     void setEcuForUnitTest(VeApplySequence.Ecu ecu) {
         this.ecu = ecu;
+        clearSave = clearSave();
     }
 
     private List<VeAutotune> tunes() {
@@ -3166,6 +3174,9 @@ public final class VeAutotunePane extends JPanel {
     private void clearsSeen() {
         if (trims != null && trimClear != null) {
             trimClear.trimsRead();
+        }
+        if (trimsHere() != null && !loadPending() && !beforeRun()) {
+            clearSave.trimsRead(trims);
         }
     }
 
@@ -3930,6 +3941,9 @@ public final class VeAutotunePane extends JPanel {
         }
         byte[][] burnedNow = veBytes(burned);
         if (burnedNow != null) {
+            if (!Arrays.deepEquals(burnedNow, burnedVe)) {
+                clearSave.burned();
+            }
             burnedVe = burnedNow;
             burnSeen = true;
             showSession(true);
@@ -3959,7 +3973,15 @@ public final class VeAutotunePane extends JPanel {
         int id = ++debtSave;
         savingDebt = debt;
         debtSaveDeadline = now() + VeApplySequence.ANSWER_SECONDS;
-        ecu.saveTrims(ok -> debtSaved(id, ok));
+        long zeros = clearSave.count();
+        Object connection = ecu.connection();
+        int restarts = loadProof.restarts();
+        ecu.saveTrims(ok -> {
+            if (ok) {
+                clearSave.saved(zeros, connection, restarts);
+            }
+            debtSaved(id, ok);
+        });
     }
 
     /** The ECU took the command that saves an earlier run's cleared trims, or did not answer it in time. */
@@ -4589,11 +4611,14 @@ public final class VeAutotunePane extends JPanel {
         }
     }
 
-    /** The connection on which a Burn this tab was asked for waits until the one that runs is through; else null. */
+    /**
+     * The connection on which a Burn this tab was asked for waits until the one that runs is through, or for the ECU's
+     * trim save ({@link #trimSaveFirst}); else null.
+     */
     @Nullable
     private Object burnWaits;
 
-    /** [tag:ve_burn] The Burn that waited for another one: that one may have sent nothing. */
+    /** [tag:ve_burn] The Burn that waited for another one, which may have sent nothing, or for the ECU's trim save. */
     private void burnAfterOther() {
         if (burnWaits == null || ecu.burnRunning()) {
             return;
@@ -4616,10 +4641,15 @@ public final class VeAutotunePane extends JPanel {
         if (burnRefused()) {
             return;
         }
-        if (ecu.burnRunning()) {
+        if (ecu.burnRunning() || trimSaveFirst()) {
             burnWaits = ecu.connection();
             return;
         }
+        burnNow();
+    }
+
+    /** {@link #burnTune} once nothing goes before it. */
+    private void burnNow() {
         burnLink = ecu.connection();
         ecu.burn(why -> {
             burnLink = null;
@@ -4630,10 +4660,11 @@ public final class VeAutotunePane extends JPanel {
     }
 
     /**
-     * [tag:ve_burn] The Burn that Stop or Restore owes, once the connected ECU's tune is read, no write is on its way
-     * and no Burn of this tab runs. Stop burns as well where the ECU never took the last write, and does not wait for
-     * one that Manual write mode holds back: a Burn sends the working tune itself. An edit, Undo or a loaded tune that
-     * changes the VE meanwhile drops the Burn: it was asked for the VE before.
+     * [tag:ve_burn] The Burn that Stop or Restore owes, once the connected ECU's tune is read, no write is on its way,
+     * no Burn of this tab runs and the save that trim clears owe went first ({@link #trimSaveFirst}). Stop burns as well
+     * where the ECU never took the last write, and does not wait for one that Manual write mode holds back: a Burn sends
+     * the working tune itself. An edit, Undo or a loaded tune that changes the VE meanwhile drops the Burn: it was asked
+     * for the VE before.
      */
     private void burnWhenTaken() {
         if (burnDue && owedOn != null && owedOn == ecu.connection()
@@ -4641,12 +4672,49 @@ public final class VeAutotunePane extends JPanel {
             burnDue = false;
         }
         if (!burnDue || writer == null || tuneUnread() || burning()
-                || writer.inFlight() && (restoring() || !ecu.manualWrite())) {
+                || writer.inFlight() && (restoring() || !ecu.manualWrite()) || trimSaveFirst()) {
             return;
         }
         burnDue = false;
-        burnTune();
+        if (burnRefused() || ecu.burnRunning()) {
+            burnTune();
+        } else {
+            burnNow();
+        }
         restIfHiddenAndIdle();
+    }
+
+    /**
+     * [tag:ve_trim_clear_save_owed] A Burn of this tab waits at most this long for the save that trim clears owe: the
+     * console's command queue waits as long for the ECU's answer to it, so none comes later.
+     */
+    static final double BURN_WAITS_SECONDS = 3;
+    /** Since when a Burn waits for that save; NaN while none does. */
+    private double burnWaitsSince = Double.NaN;
+
+    /**
+     * [tag:ve_trim_clear_save_owed] The save goes before the burn: old trims in the ECU's flash are safe on the VE its
+     * flash holds, not on one that live tuning lowered while they were 0 in its RAM. Trims moved into the VE are the
+     * other way round: there the VE is burned first ({@link #movedUnburned}).
+     */
+    private boolean trimSaveFirst() {
+        if (Double.isNaN(burnWaitsSince)) {
+            if (!trimSaveOwed()) {
+                return false;
+            }
+            burnWaitsSince = now();
+            clearSave.hurry();
+            clearSave.tick();
+        }
+        if (trimSaveOwed() && now() - burnWaitsSince <= BURN_WAITS_SECONDS) {
+            return true;
+        }
+        burnWaitsSince = Double.NaN;
+        return false;
+    }
+
+    private boolean trimSaveOwed() {
+        return clearSave.owes() && clearedHere() && ecu.connection() != null && !movedUnburned();
     }
 
     /** Cells whose VE is not burned, as {@link #burnState} counts them; 0 where nothing may be burned now. */
@@ -6155,10 +6223,16 @@ public final class VeAutotunePane extends JPanel {
     /** Called by the refresh timer; tests call it with their own clock. */
     void tickLive(double now) {
         freeLostBurn();
+        if (!burnDue && burnWaits == null) {
+            // The Burn that waited was dropped: the next one waits anew.
+            burnWaitsSince = Double.NaN;
+        }
         burnAfterOther();
         if (writer == null) {
             // [tag:ve_burn] Another tune took the session's place: nothing of it is left to burn.
             burnDue = false;
+            clearSave.tick();
+            showTrimClear(now);
             showBurn();
             marksTick();
             return;
@@ -6213,6 +6287,8 @@ public final class VeAutotunePane extends JPanel {
             readTrimsLive(now, uploadWaits);
         }
         tickTrimClear(now, uploadWaits);
+        clearSave.tick();
+        showTrimClear(now);
         if (restoring && writer.state() == VeLiveWriter.State.RESTORED) {
             // [tag:ve_flagged_fuel_excess] Tables read again since Start take the record of Start back too.
             carryFlaggedFuel(writer.session.tunes);
@@ -7006,6 +7082,9 @@ public final class VeAutotunePane extends JPanel {
         rescue = new VeLeanRescue(ini, tunes);
         VeLiveWriter session = writer;
         IniFileModel model = ini;
+        clearSave.sessionStarts(clearedHere());
+        clearedFirmware = ini.getSignature();
+        trimClearShown = null;
         trimClearLine = "";
         trimClearShownUntil = Double.NEGATIVE_INFINITY;
         trimClear = new VeTrimClear(ecu, tunes.size(), new VeTrimClear.Facts() {
@@ -7092,10 +7171,12 @@ public final class VeAutotunePane extends JPanel {
             String line = clear.refused ? trimClear.off() : clear.cleared > 0 ? VeTrimClear.line(clear) : null;
             if (line != null) {
                 trimClearLine = line;
+                trimClearShown = clear.refused ? null : clear;
+                trimClearRun = new EcuRun();
                 trimClearShownUntil = now() + TRIM_CLEAR_SHOW_SECONDS;
             }
             showTrimClear(now());
-        });
+        }, clearSave);
         showTrimClear(now());
     }
 
@@ -7114,7 +7195,63 @@ public final class VeAutotunePane extends JPanel {
         if (rescue != null && rescueBlocked() == null && !uploadWaits && !liveTrimReading) {
             trimClear.maybeBegin(rescue, writer.session.tunes, writer.session::writable);
         }
-        showTrimClear(now);
+    }
+
+    /** [tag:ve_trim_clear_save_owed] The save that trim clears owe the ECU; it outlives their sessions. */
+    private VeTrimClearSave clearSave = clearSave();
+    /** The firmware of the ECU whose trims were cleared: another one is not asked to save them. */
+    @Nullable
+    private String clearedFirmware;
+
+    private VeTrimClearSave clearSave() {
+        return new VeTrimClearSave(ecu, this::now, new VeTrimClearSave.Facts() {
+            @Override
+            public boolean ready() {
+                return ecu.connection() == loadFrameConnection && !latest.isEmpty() && !loadPending();
+            }
+
+            @Override
+            public boolean free() {
+                // What Manual write mode holds back does not go out by itself, so nothing waits for it.
+                return clearedHere() && (ecu.manualWrite() || !uploadWaitsNow() && !(writer != null && writer.inFlight()))
+                    && !(sequence != null && sequence.busy() || debtCheck != null && debtCheck.busy())
+                    && savingDebt == null;
+            }
+
+            @Override
+            public boolean afterBurn() {
+                return movedUnburned();
+            }
+
+            @Override
+            public boolean clearRuns() {
+                return trimClear != null && trimClear.busy();
+            }
+
+            @Override
+            public int restarts() {
+                return loadProof.restarts();
+            }
+
+            @Override
+            public java.util.function.BooleanSupplier giveWay() {
+                return () -> liveUploadWaits;
+            }
+        });
+    }
+
+    private boolean clearedHere() {
+        return ini != null && Objects.equals(clearedFirmware, ini.getSignature());
+    }
+
+    /**
+     * [tag:ve_trim_move] The ECU's trims were moved into a VE that is not burned yet. Saved now, a key cycle would bring
+     * the VE from before the move without its trims; the save follows that burn.
+     */
+    private boolean movedUnburned() {
+        VeTrimDebt debt = ini == null ? null : fittingDebt();
+        byte[][] working = debt == null ? null : veBytes(ecu.working());
+        return debt != null && (debt.moving || debt.burned().isEmpty() && working != null && debt.holdsTrims(working));
     }
 
     /** Why the rich-only trim clear cannot run now, apart from the setting and the frames; null when it can. */
@@ -7149,8 +7286,19 @@ public final class VeAutotunePane extends JPanel {
         return null;
     }
 
+    /**
+     * The last clear's line for a while. [tag:ve_trim_clear_save_owed] A save that is late, or trims that came back, are
+     * said for as long as that lasts; the clear's own line says that it is not saved yet.
+     */
     private void showTrimClear(double now) {
         String text = trimClear != null && now < trimClearShownUntil ? trimClearLine : "";
+        if (!text.isEmpty() && trimClearShown != null) {
+            text = trimClearRun != null && trimClearRun.lasts() ? VeTrimClear.line(trimClearShown) : "";
+        }
+        String note = clearedHere() ? clearSave.note() : null;
+        if (note != null && !(note.equals(VeTrimClearSave.NOT_YET) && text.endsWith(VeTrimClear.NOT_SAVED))) {
+            text = note;
+        }
         if (!text.equals(trimClearState.getText())) {
             trimClearState.setText(text);
         }

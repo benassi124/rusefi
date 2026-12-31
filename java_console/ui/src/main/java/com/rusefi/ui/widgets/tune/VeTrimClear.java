@@ -27,8 +27,10 @@ import java.util.function.DoubleSupplier;
  * write still waiting on the link is decided again on the link's thread right before it goes out
  * ({@link VeApplySequence.Ecu#zeroTrimCell}): it is not sent after Stop or the setting going off ({@link #stop}, called
  * at once), once the newest frame does not show the engine running ({@link Facts#runningOnLink}), or once the read is
- * too old for it. A lost link, Stop or an engine stop ends the clear where it is: every such state adds fuel compared
- * with before, and nothing is resumed; the next decision reads afresh. Read-back decides cell by cell: at or above
+ * too old for it. A lost link, Stop or an engine stop ends the clear where it is, and no cell is written later; the next
+ * decision reads afresh. As long as the ECU runs on, every such state only adds fuel. Its flash still holds the old
+ * trims, so the save stays owed however the clear ended ([tag:ve_trim_clear_save_owed], {@link VeTrimClearSave}).
+ * Read-back decides cell by cell: at or above
  * {@link VeLeanRescue#CLEAR_BELOW} is cleared (the ECU's own learning may have moved it); a written cell that still
  * holds its old value shows that the ECU does not take trim writes, and the rescue is off until the next Start. The
  * only memory that decides anything is the cool-down (when each table's last clear began) and that "off"; the
@@ -161,6 +163,8 @@ final class VeTrimClear {
         boolean saveSent;
         @Nullable
         Boolean saved;
+        /** [tag:ve_trim_clear_save_owed] The ECU restarted before the save, and its old trims are back. */
+        boolean lost;
         /** Why it ended before its last step, or null. */
         @Nullable
         String ended;
@@ -225,6 +229,8 @@ final class VeTrimClear {
     private final ReadBack readBack;
     /** A clear that planned cells ended. */
     private final Consumer<Record> done;
+    /** [tag:ve_trim_clear_save_owed] The save owed, which outlives this session. */
+    private final VeTrimClearSave save;
     private final List<Record> records = new ArrayList<>();
     private final double[] lastBegun;
     @Nullable
@@ -265,6 +271,16 @@ final class VeTrimClear {
      */
     VeTrimClear(VeApplySequence.Ecu ecu, int tables, Facts facts, DoubleSupplier clock,
                 java.util.function.LongSupplier wallClock, ReadBack readBack, Consumer<Record> done) {
+        this(ecu, tables, facts, clock, wallClock, readBack, done,
+            new VeTrimClearSave(ecu, clock, new VeTrimClearSave.Facts() {
+            }));
+    }
+
+    /** @param save the save its zeros owe the ECU, also after this session */
+    VeTrimClear(VeApplySequence.Ecu ecu, int tables, Facts facts, DoubleSupplier clock,
+                java.util.function.LongSupplier wallClock, ReadBack readBack, Consumer<Record> done,
+                VeTrimClearSave save) {
+        this.save = save;
         this.ecu = ecu;
         this.facts = facts;
         this.clock = clock;
@@ -544,8 +560,10 @@ final class VeTrimClear {
         double until = learnsNothingUntil;
         int breaks = breaksBefore;
         VeLeanRescue loopOff = frames;
+        VeTrimClearSave.Zero zero = save.asked(clear, cell);
         ecu.zeroTrimCell(bytes, () -> mayGo == id && facts.runningOnLink() && clock.getAsDouble() <= deadline
                 && (loopOff == null || loopOff.loopOffBreaks() == breaks && facts.learnsNothingOnLink(until)), ok -> {
+            zero.answered(ok);
             if (id != request) {
                 if (ok != null && clear.sent <= index) {
                     // It was on its way when Stop ended the clear, and went out all the same.
@@ -641,6 +659,7 @@ final class VeTrimClear {
             }
         }
         clear.refused = oldBack && loaded;
+        save.readBack(clear, trims);
         readBack.read(read, asked);
         if (clear.refused) {
             off = String.format(Locale.ROOT, "%s: the ECU did not take the clear of an old trim near %s, so old "
@@ -670,16 +689,20 @@ final class VeTrimClear {
             end("live tuning stopped or paused, the setting was switched off or the engine stopped before the save");
             return;
         }
+        if (save.afterBurn()) {
+            end("the save follows the burn of the trims moved into the VE");
+            return;
+        }
         if (!(now() - dueAt <= STEP_WAIT_SECONDS)) {
             end("the save could not go out: VE writes kept the link busy");
             return;
         }
-        if (facts.uploadWaits()) {
+        if (facts.uploadWaits() || !save.maySend()) {
             return;
         }
         int id = ask();
         clear.saveSent = true;
-        ecu.saveTrims(ok -> {
+        save.send(ok -> {
             if (id != request) {
                 return;
             }
@@ -787,26 +810,28 @@ final class VeTrimClear {
         return VeLimits.number(shown) + " %";
     }
 
+    /** [tag:ve_trim_clear_save_owed] In {@link #line} until the ECU took the save. */
+    static final String NOT_SAVED = " Not saved in the ECU yet: leave the ignition on.";
+
     /**
      * The calm line after a clear: which cylinder, how many trims were cleared, where, the largest, what the ECU's
-     * short-term trim was adding to make up for them, or with closed loop held off how lean the cylinder read; that there is nothing to do; and whether the ECU was asked to
-     * keep them.
+     * short-term trim was adding to make up for them, or with closed loop held off how lean the cylinder read; and that
+     * the ECU was asked to keep them and there is nothing to do, or that the save is still to come.
      */
     static String line(Record clear) {
         String count = clear.cleared == clear.planned.size() ? String.valueOf(clear.cleared)
             : clear.cleared + " of " + clear.planned.size();
+        boolean saved = Boolean.TRUE.equals(clear.saved);
         String text = String.format(Locale.ROOT, "%s: cleared %s old ECU %s near %s (largest %s); %s. This only adds "
-                + "fuel; nothing to do.", clear.cylinder, count, clear.planned.size() == 1 ? "trim" : "trims",
-            where(clear), percent(clear.largest()), clear.loopOff()
+                + (saved || clear.cleared == 0 ? "fuel; nothing to do." : "fuel."), clear.cylinder, count,
+            clear.planned.size() == 1 ? "trim" : "trims", where(clear), percent(clear.largest()), clear.loopOff()
                 ? "the cylinder read " + percent(clear.lean) + " lean there"
                 : "the ECU's short-term trim was adding +" + percent(clear.stft) + " to make up for them");
         if (clear.cleared > 0 && clear.cleared < clear.planned.size()) {
             text += " The rest follow by themselves if needed.";
         }
-        if (clear.cleared > 0 && Boolean.TRUE.equals(clear.saved)) {
-            text += " The ECU was asked to save them.";
-        } else if (clear.cleared > 0) {
-            text += " Not saved in the ECU: a key cycle may bring them back.";
+        if (clear.cleared > 0) {
+            text += saved ? " The ECU was asked to save them." : NOT_SAVED;
         }
         return text;
     }
@@ -828,8 +853,8 @@ final class VeTrimClear {
         }
         text.append(!clear.checked ? "; not read back" : clear.refused ? "; read back: the ECU kept the old value"
             : "; read back: " + clear.cleared + " cleared");
-        text.append(clear.saveSent ? (Boolean.TRUE.equals(clear.saved) ? "; save asked for"
-            : "; save asked for, not confirmed") : "; not saved");
+        text.append(clear.lost ? "; not saved before the ECU restarted" : !clear.saveSent ? "; not saved"
+            : Boolean.TRUE.equals(clear.saved) ? "; save asked for" : "; save asked for, not confirmed");
         if (clear.ended != null) {
             text.append(" (").append(clear.ended).append(')');
         }

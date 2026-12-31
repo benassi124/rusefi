@@ -622,11 +622,13 @@ class VeTrimClearLoopOffTest {
         assertEquals("live tuning stopped or paused, or the setting was switched off",
             rig.pane.trimClear.records().get(0).ended);
         assertEquals(2, rig.pane.trimClear.records().get(0).cleared, "read back");
+        // [tag:ve_trim_clear_save_owed] The save of the two written changes no tune: it goes out in Manual too.
+        assertEquals(1, rig.ecu.saves);
         rig.ecu.manual = false;
         rig.ecu.holdTrimWrites = false;
         rig.frames(frame, 5);
         assertEquals(16, rig.ecu.trimWrites.size(), "in Auto the rest follows");
-        assertEquals(1, rig.ecu.saves);
+        assertEquals(2, rig.ecu.saves);
     }
 
     // --- A clear that was not read back ---
@@ -645,7 +647,8 @@ class VeTrimClearLoopOffTest {
     /** What the tab says while a clear's zeros are in the ECU and no trims were read since: nothing it does not know. */
     private static void assertSaysNotRead(VeTrimRide ride, String at) {
         String details = details(ride);
-        assertTrue(details.contains("; not read back; not saved ("), at + details);
+        // [tag:ve_trim_clear_save_owed] The save goes out all the same.
+        assertTrue(details.contains("; not read back; save asked for ("), at + details);
         assertFalse(details.contains("Now: "), at + details);
         assertFalse(details.contains("did not keep the clear"), at + details);
         assertTrue(details.contains("during live tuning): not read since the last clear.\n"), at + details);
@@ -700,8 +703,8 @@ class VeTrimClearLoopOffTest {
                 if (readAgain) {
                     assertEquals(reads + 1, ecu.reads, "one good read is enough");
                     String details = details(ride);
-                    assertTrue(details.contains("; not read back; not saved (the read-back failed). Now: 9 of 9 still at 0 "
-                        + "or above -0.5 %."), details);
+                    assertTrue(details.contains("; not read back; save asked for (the read-back failed). Now: 9 of 9 "
+                        + "still at 0 or above -0.5 %."), details);
                     assertFalse(details.contains("not read since the last clear"), details);
                     assertEquals("Done - move on: Average on target · band ± 2 %", box(ride));
                 }

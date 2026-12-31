@@ -1452,9 +1452,39 @@ is the session's newest read, so the floor's hold ends by itself for cleared cel
 cell: at or above -0.5 % is cleared (the ECU may have learned it meanwhile); a written cell still at its old value,
 while the ECU's stored trims are proven loaded, means the ECU does not take trim writes, and the rescue is off until
 the next Start; should the load read unproven by then, old values back may be a late load, so the clear just ends and
-the next decision reads afresh. A lost link, Stop or an engine stop ends a clear where it is; every such state only
-adds fuel, and nothing is resumed. The only memory that decides anything is each table's cool-down and that "off";
-the session's records of its clears are for Details only.
+the next decision reads afresh. A lost link, Stop or an engine stop ends a clear where it is, and no cell is written
+later. That only adds fuel for as long as the ECU runs on; what its flash holds is the next paragraph's matter. The only
+memory that decides anything about a clear is each table's cool-down and that "off"; the session's records of its clears
+are for Details only.
+
+[tag:ve_trim_clear_save_owed] **The save a clear owes.** The zeros of a clear are in the ECU's RAM only, and its flash
+holds the old trims until it saves (`ltftwrite`; nothing is saved at power-off or with a burn). Meanwhile live tuning
+rightly lowers the VE of a neighbour in the block whose minus trim was right. With that VE burned and the zeros not
+saved, the next key cycle puts the old trim on top of it, and the cylinder runs lean by the whole trim (-12.5 % is 14 %
+lean). Old trims on the old VE are safe, and so are zeros on either VE. So `VeTrimClearSave`, which belongs to the pane
+and outlives clear and session, owes the save from the first 0 that may have gone out until the ECU took a save command
+sent after the last one, however the clear ended: read-back failed or late, Stop, a pause, an engine stop, the setting
+switched off, a lost link. It sends as soon as no VE write goes first (`Facts.free`), live or stopped, with the tab
+hidden and in Manual write mode too, as a save changes no tune; at most that one short command is ahead of a VE write.
+Without an answer in 3.5 s it asks again after 5, 10, 20, 40 and then every 60 s.
+
+Every Burn of the tab (Stop, Restore starting VE, "Burn to ECU") waits for that save first
+(`VeAutotunePane.trimSaveFirst`), usually some tenths of a second, at most 3 s: the command queue waits as long for the
+ECU's answer, so none comes later. Then the Burn goes without it and the save stays owed. Tuning's own Burn knows
+nothing of it. The one exception is a VE that trims were moved into and that is not burned yet
+(`VeAutotunePane.movedUnburned`, [tag:ve_trim_move]): saved first, a key cycle would bring back the VE from before the
+move without its trims, so there the Burn goes first and the save follows it.
+
+A save sent while the ECU may not have loaded its stored trims would write zeros over them. So it goes out only on the
+run of the ECU the zeros were written in (same connection, no restart seen), with fresh live data that shows no load
+pending. On any other the trims are read first and count only once the load is proven. Most of the cells still at 0 means
+that the zeros are there, and the save goes out. Most of them back means that the ECU restarted: nothing is left to save.
+If a changed VE was burned meanwhile, the line says that the old trims are back and how lean that can be, until the next
+Start or until a read shows them gone. "Took the command" is all the console knows: where the storage is not ready (USB
+holding the SD card) an acknowledged save may never land, and nothing on the main screen says so; live tuning clears the
+trims again where a cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
+`VeTrimClearUnsavedTest` runs each ending, the burn and a key cycle on `VeTrimRide`, whose ECU has a flash;
+`VeTrimClearSaveTest` has what is owed.
 
 With the setting on, the checks that the ECU's trims are unchanged (the read after a reconnect, Restore starting VE
 after a restart) take every cell that held a negative trim and now reads 0 as unchanged
@@ -1462,9 +1492,11 @@ after a restart) take every cell that held a negative trim and now reads 0 as un
 it. With the setting off they are as without the clear. The line in its own label
 beside live tuning's messages ("Rear: cleared 16 old ECU trims near 5500 rpm, 98 kPa (largest -18 %); the ECU's
 short-term trim was adding +12 % to make up for them. This only adds fuel; nothing to do. The ECU was asked to save
-them.") stays 30 s and never replaces a lean warning; so does the "did not take the clear ... until the next Start"
-line. "Asked to save" is all the console knows: the firmware only queues `ltftwrite`, and with no storage ready the
-save stays pending. Details keeps each clear until the next Start, also over a key cycle with the console left open
+them.") stays 30 s, not over a restart of the ECU, and never replaces a lean warning; so does the "did not take the clear
+... until the next Start" line. Until the ECU took the save it ends "This only adds fuel. Not saved in the ECU yet: leave
+the ignition on." instead. A save that stays owed for more than 1 s without a clear running is said in the same place for
+as long as it lasts (`VeTrimClearSave.note`). "Asked to save" is all the console knows: the firmware only queues
+`ltftwrite`, and with no storage ready the save stays pending. Details keeps each clear until the next Start, also over a key cycle with the console left open
 (time, table, cells with rpm/load and old trim, written, read back, save asked for, why it ended early, and "Now:"
 what the newest trim read shows of its cells, so a key cycle that brought the old trims back shows), the cuts it
 waits for in plain words, the closed-loop state and the largest negative trims of the newest read. With the setting
@@ -1492,7 +1524,7 @@ by that trim until its VE has followed: about 3 s after the engine gets there, a
 locked neighbour stays rich, and so does one the engine did not visit before Stop; **What Start does** says both.
 
 In Manual write mode no such clear starts, and one that runs ends (`Facts.onLoopOff`): the status says that tuning is
-paused, and nothing goes to the ECU then. The other pauses of live tuning do not stop it, as the suspend is kept armed
+paused, and no trim is written then; only a save still owed goes out. The other pauses of live tuning do not stop it, as the suspend is kept armed
 through them on purpose.
 
 A 0 must never replace a trim that has grown to a positive one, so such a clear counts on the ECU having learned nothing
@@ -2174,7 +2206,8 @@ Details window and tooltips; `VeAutotuneScreenTest` checks the main screen for c
 **Burn.** [tag:ve_burn] The tab burns through Tuning's own "Burn to ECU" (`UIContext.burnTune`,
 `TuningPane.burnToEcu`, `TuningToolbarWidget.burnForTab`), so a Burn takes every unburned change of the tune, not
 only the VE. The operator's Stop always burns, without asking, also after a session that changed no cell: once the last
-live write is through, also where the ECU never took it. In Manual write mode it does not wait for a write that is held
+live write is through, also where the ECU never took it, and after the save that a trim clear owes, for which it waits at
+most 3 s ([tag:ve_trim_clear_save_owed]). In Manual write mode it does not wait for a write that is held
 back: the Burn sends the working tune to the RAM first, that write and any other unsent edit included. Restore starting
 VE with no session live always burns once the ECU took its write; in Manual write mode both wait for Auto. An edit, Undo
 or a loaded tune that changes the VE while a Burn is still owed drops that Burn (`VeAutotunePane.burnWhenTaken`): none

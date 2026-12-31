@@ -54,6 +54,8 @@ final class VeTrimRide {
      * holding the SD card they are kept on.
      */
     boolean storesTrims = true;
+    /** Channels every frame shows besides the usual ones. */
+    final Map<String, Double> channels = new java.util.HashMap<>();
     private int steps;
 
     interface Body {
@@ -161,6 +163,20 @@ final class VeTrimRide {
         engineStops();
     }
 
+    /** The link is gone; the ECU keeps its power. */
+    void linkLost() {
+        rig.disconnect();
+        rig.ecu.link = null;
+        rig.pane.refresh();
+    }
+
+    /** The ECU is back on another connection with what its RAM held. */
+    void linkBack() {
+        rig.ecu.connection = new Object();
+        rig.link();
+        rig.pane.refresh();
+    }
+
     /** Lambda over target the cylinder runs at in this cell with what the ECU's RAM holds, without closed loop. */
     double lambda(int table, int row, int col) {
         boolean applied = (rig.ecu.ram.getContent()[139] & 4) != 0;
@@ -233,6 +249,7 @@ final class VeTrimRide {
     }
 
     private void show(Map<String, Double> frame, double dt) {
+        frame.putAll(channels);
         rig.pane.showFrame(frame);
         rig.time += dt;
         rig.ecu.pump(rig.time);
