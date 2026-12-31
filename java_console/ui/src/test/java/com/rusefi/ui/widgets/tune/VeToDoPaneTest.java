@@ -7,6 +7,8 @@ import com.rusefi.ini.reader.IniParsingException;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.SwingUtilities;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -119,6 +121,15 @@ class VeToDoPaneTest {
         rig.frames(frame, seconds);
     }
 
+    /** Runs at a point until its rear cell holds its first reading. */
+    private static void brush(VeAutotuneLivePaneTest.Rig rig, Map<String, Double> frame, int row, int col) {
+        VeAutotune tune = rig.pane.tunesForUnitTest().get(REAR);
+        assertEquals(0, tune.proposal(row, col).weight, 0);
+        for (int i = 0; i < 50 && !(tune.proposal(row, col).weight > 0); i++) {
+            rig.frames(frame, VeAutotunePane.TEST_FRAME_SECONDS);
+        }
+    }
+
     private static void stop(VeAutotuneLivePaneTest.Rig rig) {
         rig.pane.start.doClick();
         assertFalse(rig.pane.liveActive());
@@ -128,6 +139,119 @@ class VeToDoPaneTest {
         Matcher m = Pattern.compile(pattern).matcher(text);
         assertTrue(m.find(), text);
         return Integer.parseInt(m.group(1));
+    }
+
+    /** A brushed cell is counted once, as one without data; the box on it goes on saying how much there is. */
+    @Test
+    void aBrushedCellCountsOnlyAsNoDataYet() throws Exception, IniParsingException {
+        onRig(rig -> {
+            preview(rig, lean(1.08), 0);
+            brush(rig, lean(1.08), 1, 1);
+            double weight = rig.pane.tunesForUnitTest().get(REAR).proposal(1, 1).weight;
+            assertTrue(weight > 0 && weight < 2.5, "a brushed cell: " + weight);
+            assertEquals(CELLS, count(rig, REAR, VeCellNeed.Look.NO_DATA));
+            assertEquals("No data yet.", rig.pane.sessionText());
+            assertEquals(CELLS, noData(rig)[REAR]);
+            assertEquals("Done 0 · Still off 0 · Ride more 0 · No data yet " + CELLS, countsLine(rig),
+                "not one to ride more as well");
+            assertEquals(VeCockpit.COLLECTING, VeCockpit.cellStatus(rig.pane.tableView.cells().source(), REAR, 1, 1).text);
+            rig.frames(lean(1.08), 1);
+            assertEquals(CELLS - 1, count(rig, REAR, VeCellNeed.Look.NO_DATA));
+            assertNotEquals("No data yet.", rig.pane.sessionText());
+            assertEquals(CELLS - 1, noData(rig)[REAR]);
+            assertEquals("Done 0 · Still off 1 · Ride more 0 · No data yet " + (CELLS - 1), countsLine(rig),
+                "the cell counts once");
+        });
+    }
+
+    /**
+     * What a cell needs follows its estimate, so a listed cell can fall under the share that lists it without losing any
+     * data. The table keeps it listed, and so do the counts beside it.
+     */
+    @Test
+    void theCountsKeepACellListedAsTheTableDoes() throws Exception, IniParsingException {
+        int[] kept = {0};
+        // A reading reaches its cell some frames late, so the edge is looked for with the change at several of them.
+        for (int nearer = 8; nearer <= 16; nearer++) {
+            int from = nearer;
+            onRig(rig -> kept[0] += framesKept(rig, from));
+        }
+        assertTrue(kept[0] > 0, "a listed cell had less than the share of its need that lists it");
+    }
+
+    /**
+     * Runs 3.4 % lean and from this frame on 1 % lean, which needs more data, and compares the counts after every frame.
+     *
+     * @return the frames in which only the table's memory kept the cell listed
+     */
+    private static int framesKept(VeAutotuneLivePaneTest.Rig rig, int nearer) {
+        VeTableCells cells = rig.pane.tableView.cells();
+        int kept = 0;
+        preview(rig, frame(METRIC, 4000, 50, 1.034, 1.034), 0);
+        for (int i = 0; i < 25; i++) {
+            double lambda = i < nearer ? 1.034 : 1.01;
+            rig.frames(frame(METRIC, 4000, 50, lambda, lambda), VeAutotunePane.TEST_FRAME_SECONDS);
+            VeCellNeed.Look look = need(rig, REAR, 1, 3).look;
+            rig.pane.sessionText();
+            int[] shown = rig.pane.lookCountsForUnitTest()[REAR];
+            String frame = "frame " + i + ", nearer from " + nearer;
+            List<String> counts = new ArrayList<>();
+            for (VeCellNeed.Look one : VeCellNeed.Look.values()) {
+                assertEquals(cells.count(REAR, one), shown[one.ordinal()], one + ", " + frame);
+                if (one != VeCellNeed.Look.CANNOT) {
+                    counts.add(one.label + " " + cells.count(REAR, one));
+                }
+            }
+            assertEquals(String.join(" · ", counts), countsLine(rig), frame);
+            boolean enough = VeCellNeed.enough(cells.source(), REAR, 1, 3, cells.source().proposal(REAR, 1, 3));
+            kept += !enough && look == VeCellNeed.Look.RIDE_MORE ? 1 : 0;
+        }
+        return kept;
+    }
+
+    /** The cells with no data yet per table, of the pane's last count. */
+    private static int[] noData(VeAutotuneLivePaneTest.Rig rig) {
+        int[][] looks = rig.pane.lookCountsForUnitTest();
+        int[] counts = new int[looks.length];
+        for (int t = 0; t < looks.length; t++) {
+            counts[t] = looks[t][VeCellNeed.Look.NO_DATA.ordinal()];
+        }
+        return counts;
+    }
+
+    /** The counts under the cell box, of the rear table. */
+    private static String countsLine(VeAutotuneLivePaneTest.Rig rig) {
+        rig.pane.tableView.cylinders[REAR].doClick();
+        rig.pane.showCockpit();
+        return rig.pane.cockpit.countsForUnitTest().replace('\u00a0', ' ').replaceAll("\\s+", " ");
+    }
+
+    /** After Stop the counts of the result card and those under the cell box agree on a brushed cell too. */
+    @Test
+    void afterStopABrushedCellIsNotOneToRideMoreEither() throws Exception, IniParsingException {
+        onRig(rig -> {
+            rig.frames(lean(1.08), 0.2);
+            start(rig);
+            rig.frames(lean(1.08), 3);
+            brush(rig, frame(METRIC, 3000, 50, 1.08, 1.08), 1, 2);
+            stop(rig);
+            double weight = rig.pane.tunesForUnitTest().get(REAR).proposal(1, 2).weight;
+            assertTrue(weight > 0 && weight < 2.5, "a brushed cell: " + weight);
+            assertEquals(VeCellNeed.Look.NO_DATA, need(rig, REAR, 1, 2).look);
+            int with = withData(rig, REAR);
+            assertTrue(with > 0, looks(rig));
+            rig.pane.sessionText();
+            Matcher m = Pattern.compile("Done (\\d+) · Still off (\\d+) · Ride more (\\d+) · No data yet (\\d+)")
+                .matcher(countsLine(rig));
+            assertTrue(m.matches(), countsLine(rig));
+            int counted = 0;
+            for (int group = 1; group <= 3; group++) {
+                counted += Integer.parseInt(m.group(group));
+            }
+            assertEquals(with, counted, countsLine(rig));
+            assertEquals(CELLS - with, Integer.parseInt(m.group(4)), countsLine(rig));
+            assertEquals(CELLS - with, noData(rig)[REAR]);
+        });
     }
 
     @Test
@@ -148,9 +272,9 @@ class VeToDoPaneTest {
                 rig.pane.showCockpit();
                 int sum = 0;
                 for (int t = REAR; t <= FRONT; t++) {
-                    assertEquals(count(rig, t, VeCellNeed.Look.NO_DATA), rig.pane.noDataCountsForUnitTest()[t]);
+                    assertEquals(count(rig, t, VeCellNeed.Look.NO_DATA), noData(rig)[t]);
                     assertEquals(3, rig.pane.cellCountsForUnitTest()[t].length);
-                    sum += rig.pane.noDataCountsForUnitTest()[t];
+                    sum += noData(rig)[t];
                 }
                 assertTrue(sum > 0 && sum < 2 * CELLS, "some cells ran: " + sum);
                 assertEquals(-1, rig.pane.tableView.shown(), "both tables show");
@@ -158,10 +282,12 @@ class VeToDoPaneTest {
                 assertTrue(line.endsWith("No\u00a0data\u00a0yet\u00a0" + sum), line);
                 int done = number("^Done\u00a0(\\d+)", line);
                 assertTrue(done > 0, line);
-                assertEquals("Done " + done, rig.pane.tableView.needLegend.get(VeCellNeed.Look.DONE).getText());
+                assertEquals(count(rig, REAR, VeCellNeed.Look.DONE) + count(rig, FRONT, VeCellNeed.Look.DONE), done);
+                assertEquals("Done", rig.pane.tableView.needLegend.get(VeCellNeed.Look.DONE).getText(),
+                    "the number shows once");
             }
             // One table shown: its own blank cells only.
-            int[] blank = rig.pane.noDataCountsForUnitTest();
+            int[] blank = noData(rig);
             assertTrue(blank[REAR] > 0 && blank[FRONT] > 0, blank[REAR] + ", " + blank[FRONT]);
             assertNotEquals(blank[REAR], blank[FRONT], "the locked cell is not blank");
             for (int t = REAR; t <= FRONT; t++) {
@@ -170,7 +296,7 @@ class VeToDoPaneTest {
                 rig.pane.showCockpit();
                 assertEquals(t, rig.pane.tableView.shown());
                 String line = rig.pane.cockpit.countsForUnitTest();
-                assertTrue(line.endsWith("No\u00a0data\u00a0yet\u00a0" + rig.pane.noDataCountsForUnitTest()[t]), line);
+                assertTrue(line.endsWith("No\u00a0data\u00a0yet\u00a0" + noData(rig)[t]), line);
             }
         });
     }
@@ -190,8 +316,8 @@ class VeToDoPaneTest {
             assertEquals(CELLS - done, reasons(rig, REAR, VeCellNeed.Why.TABLE_NOT_CHOSEN));
             assertEquals(0, reasons(rig, FRONT, VeCellNeed.Why.TABLE_NOT_CHOSEN), "the table being tuned");
             rig.pane.sessionText();
-            assertEquals(0, rig.pane.noDataCountsForUnitTest()[REAR]);
-            assertTrue(rig.pane.noDataCountsForUnitTest()[FRONT] > 0);
+            assertEquals(0, noData(rig)[REAR]);
+            assertTrue(noData(rig)[FRONT] > 0);
             stop(rig);
             assertEquals(0, reasons(rig, REAR, VeCellNeed.Why.TABLE_NOT_CHOSEN), "after Stop");
         });
@@ -438,14 +564,15 @@ class VeToDoPaneTest {
             assertEquals(1, rig.pane.tableView.tableCount());
             VeAutotuneTestModel.collect(rig.pane, lean(1.08), VeAutotuneTestModel.FULL_FRAMES);
             fresh(rig);
-            int sum = 0;
-            for (VeCellNeed.Look look : VeCellNeed.Look.values()) {
-                sum += number(" (\\d+)$", rig.pane.tableView.needLegend.get(look).getText());
+            rig.pane.sessionText();
+            // The legend counts the cells that the counts under the cell box leave out: together the whole table.
+            int sum = number(" (\\d+)$", rig.pane.tableView.needLegend.get(VeCellNeed.Look.CANNOT).getText());
+            for (String look : new String[]{"Done", "Still off", "Ride more", "No data yet"}) {
+                sum += number(look + " (\\d+)", countsLine(rig));
             }
             assertEquals(CELLS, sum);
-            rig.pane.sessionText();
-            assertEquals(1, rig.pane.noDataCountsForUnitTest().length);
-            assertEquals(count(rig, REAR, VeCellNeed.Look.NO_DATA), rig.pane.noDataCountsForUnitTest()[REAR]);
+            assertEquals(1, noData(rig).length);
+            assertEquals(count(rig, REAR, VeCellNeed.Look.NO_DATA), noData(rig)[REAR]);
         });
     }
 

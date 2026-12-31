@@ -13,8 +13,9 @@ final class VeCellNeed {
         DONE("Done"),
         /** Has a number outside its band: the AFR error view's. */
         STILL_OFF("Still off"),
-        /** Has data, and no number outside its band. */
+        /** Has data worth more riding ({@link #enough}), and no number outside its band. */
         RIDE_MORE("Ride more"),
+        /** No data, or so little in a cell nothing else speaks for that riding there was only passing by. */
         NO_DATA("No data yet"),
         CANNOT("Cannot be tuned now");
 
@@ -24,6 +25,12 @@ final class VeCellNeed {
             this.label = label;
         }
     }
+
+    /**
+     * The looks that every count on the screen names, in this order and in these words: under the cell box, under the
+     * tables and on the result card. The legend counts the cells that cannot be tuned now.
+     */
+    static final Look[] COUNTED = {Look.DONE, Look.STILL_OFF, Look.RIDE_MORE, Look.NO_DATA};
 
     /** Why a cell cannot be tuned now. */
     enum Why { LOCKED, TABLE_NOT_LEARNED, TABLE_NOT_CHOSEN, SESSION_LIMIT, LUGGING }
@@ -41,7 +48,7 @@ final class VeCellNeed {
     private static final VeCellNeed DONE = new VeCellNeed(Look.DONE, null);
     private static final VeCellNeed STILL_OFF = new VeCellNeed(Look.STILL_OFF, null);
     private static final VeCellNeed RIDE_MORE = new VeCellNeed(Look.RIDE_MORE, null);
-    /** No data yet. */
+    /** No data yet, or little. */
     static final VeCellNeed NONE = new VeCellNeed(Look.NO_DATA, null);
     private static final VeCellNeed LOCKED = new VeCellNeed(Look.CANNOT, Why.LOCKED);
     private static final VeCellNeed TABLE_NOT_LEARNED = new VeCellNeed(Look.CANNOT, Why.TABLE_NOT_LEARNED);
@@ -59,21 +66,33 @@ final class VeCellNeed {
     /**
      * One shared object per look and reason, so {@code ==} compares. Never asks for a proposal; a failure gives
      * {@link #NONE}, so that it stops no Start, write, Stop or burn.
-     * @param cell the proposal of the cell that the caller has
+     * @param cell   the proposal of the cell that the caller has
+     * @param enough the cell has, or had since its data last started again, the data to be listed: {@link
+     *               VeTableCells#need} keeps it, so that a cell at the edge does not flip between two looks
      */
-    static VeCellNeed of(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell) {
+    static VeCellNeed of(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell,
+                         boolean enough) {
         try {
             if (failForTests != null) {
                 failForTests.run();
             }
-            return judge(source, table, row, col, cell);
+            return judge(source, table, row, col, cell, enough);
         } catch (RuntimeException e) {
             return NONE;
         }
     }
 
+    /** The part of the data a cell's change needs, in percent, from which the cell is listed for that data alone. */
+    static final int LISTED_PERCENT = 25;
+
+    /** The cell has a quarter of the data its change needs, the number the cell box shows. */
+    static boolean enough(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell) {
+        return VeTableCells.dataPercent(source, table, row, col, cell) >= LISTED_PERCENT;
+    }
+
     /** The first that fits. */
-    private static VeCellNeed judge(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell) {
+    private static VeCellNeed judge(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell,
+                                    boolean enough) {
         if (cell.status == VeCellProposal.Status.WITHIN_DEADBAND) {
             return DONE;
         }
@@ -97,7 +116,16 @@ final class VeCellNeed {
         }
         double error = VeTableCells.error(tune, row, col, cell);
         // [tag:ve_autotune_done_within] The number shown against the band that holds for it; no number is never off.
-        return Math.abs(error) >= tune.doneWithin(row, error / 100, source.limits()) * 100 ? STILL_OFF : RIDE_MORE;
+        if (Math.abs(error) >= tune.doneWithin(row, error / 100, source.limits()) * 100) {
+            return STILL_OFF;
+        }
+        // [tag:ve_autotune_guarded_rows] High load as the done rule has it: the rows where lean readings are warned of.
+        return enough || changed(source, table, row, col) || tune.guardedRows(source.limits())[row] ? RIDE_MORE : NONE;
+    }
+
+    /** The tab changed the cell since Start, or before and it still holds that value ([tag:ve_cell_marks]). */
+    private static boolean changed(VeTableCells.Source source, int table, int row, int col) {
+        return Math.abs(source.sinceStart(table, row, col)) > 1e-9 || source.remembered(table, row, col) != null;
     }
 
     /**

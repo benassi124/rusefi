@@ -103,7 +103,7 @@ class VeResultCardPaneTest {
             card.setResult(full());
             assertEquals("Session result\n"
                 + "Done: Rear 1, Front 1.\n"
-                + "Need more time: Rear 1, Front 1. No data yet: Rear 1, Front 1.\n"
+                + "Still off: Rear 1, Front 0. Ride more: Rear 0, Front 1. No data yet: Rear 1, Front 1.\n"
                 + "Look at these first: Rear 1 at the session limit at Stop, still lean. First check what else reads "
                 + "lean: spark (plugs, coils), an exhaust leak, injectors at full duty, low fuel pressure, or the "
                 + "wideband itself. Rear 1 at the session limit at Stop, still rich. Front 1 at the session limit at "
@@ -344,13 +344,15 @@ class VeResultCardPaneTest {
     /** Lines 1 and 2 as the To do view's looks give them now. */
     private static String counts(VeAutotuneLivePaneTest.Rig rig) {
         int[] done = new int[2];
+        int[] off = new int[2];
         int[] more = new int[2];
         int[] blank = new int[2];
         for (int t = REAR; t <= FRONT; t++) {
             for (VeCellNeed[] row : rig.pane.tableView.cells().tables[t].need) {
                 for (VeCellNeed need : row) {
                     done[t] += need.look == VeCellNeed.Look.DONE ? 1 : 0;
-                    more[t] += need.look == VeCellNeed.Look.STILL_OFF || need.look == VeCellNeed.Look.RIDE_MORE ? 1 : 0;
+                    off[t] += need.look == VeCellNeed.Look.STILL_OFF ? 1 : 0;
+                    more[t] += need.look == VeCellNeed.Look.RIDE_MORE ? 1 : 0;
                     blank[t] += need.look == VeCellNeed.Look.NO_DATA ? 1 : 0;
                 }
             }
@@ -358,7 +360,8 @@ class VeResultCardPaneTest {
         assertTrue(blank[REAR] > 0 && blank[FRONT] > 0);
         return "\nDone: " + (done[REAR] + done[FRONT] == 0 ? "none yet"
             : "Rear " + done[REAR] + ", Front " + done[FRONT]) + ".\n"
-            + (more[REAR] + more[FRONT] == 0 ? "" : "Need more time: Rear " + more[REAR] + ", Front " + more[FRONT] + ". ")
+            + (off[REAR] + off[FRONT] == 0 ? "" : "Still off: Rear " + off[REAR] + ", Front " + off[FRONT] + ". ")
+            + (more[REAR] + more[FRONT] == 0 ? "" : "Ride more: Rear " + more[REAR] + ", Front " + more[FRONT] + ". ")
             + "No data yet: Rear " + blank[REAR] + ", Front " + blank[FRONT] + ".\n";
     }
 
@@ -488,8 +491,17 @@ class VeResultCardPaneTest {
                 }
                 stop(rig);
                 assertEquals(!fails, shows(rig));
-                lines.add(rig.pane.liveState.getText() + "\n" + rig.pane.burnState.getText() + "\n"
-                    + rig.pane.sessionText());
+                String stays = rig.pane.liveState.getText() + "\n" + rig.pane.burnState.getText() + "\n";
+                assertTrue(rig.pane.sessionArea.text().startsWith(rig.pane.liveState.getText()),
+                    rig.pane.sessionArea.text());
+                // The counts of the cells wait while the card has them, and come with its OK.
+                assertEquals(fails, rig.pane.sessionArea.text().contains("\n" + VeAutotunePane.NOW),
+                    rig.pane.sessionArea.text());
+                rig.pane.resultCard.ok.doClick();
+                assertEquals(stays, rig.pane.liveState.getText() + "\n" + rig.pane.burnState.getText() + "\n");
+                assertTrue(rig.pane.sessionText().startsWith(VeAutotunePane.NOW), rig.pane.sessionText());
+                assertEquals(rig.pane.sessionText(), rig.pane.sessionLine.getText());
+                lines.add(stays + rig.pane.sessionText());
             });
         }
         assertEquals(lines.get(0), lines.get(1));
@@ -967,7 +979,7 @@ class VeResultCardPaneTest {
         SwingUtilities.invokeAndWait(() -> withLargeFont(check));
     }
 
-    private static Map<String, Double> large() {
+    static Map<String, Double> large() {
         return frame(METRIC, 3000, 70, 1.08, 1.0);
     }
 
@@ -1353,8 +1365,14 @@ class VeResultCardPaneTest {
             int done = count(rig, REAR, VeCellNeed.Look.DONE);
             assertTrue(text.contains("\nDone: " + done + (done == 1 ? " cell.\n" : " cells.\n")), text);
             assertTrue(text.contains("No data yet: " + count(rig, REAR, VeCellNeed.Look.NO_DATA) + " cells."), text);
-            int more = count(rig, REAR, VeCellNeed.Look.STILL_OFF) + count(rig, REAR, VeCellNeed.Look.RIDE_MORE);
-            assertTrue(more > 0 && text.contains("Need more time: " + more + (more == 1 ? " cell. " : " cells. ")), text);
+            int more = 0;
+            for (VeCellNeed.Look look : new VeCellNeed.Look[]{VeCellNeed.Look.STILL_OFF, VeCellNeed.Look.RIDE_MORE}) {
+                int cells = count(rig, REAR, look);
+                more += cells;
+                assertEquals(cells > 0, text.contains(look.label + ": " + cells + (cells == 1 ? " cell. " : " cells. ")),
+                    text);
+            }
+            assertTrue(more > 0, text);
         });
     }
 
@@ -1373,7 +1391,7 @@ class VeResultCardPaneTest {
             stop(rig);
             assertEquals(VeCellNeed.Look.STILL_OFF, rig.pane.tableView.cells().tables[REAR].need[2][2].look);
             String two = text(rig);
-            assertTrue(two.contains(counts(rig)) && two.contains("Need more time: Rear "), two + counts(rig));
+            assertTrue(two.contains(counts(rig)) && two.contains("Still off: Rear "), two + counts(rig));
             rig.pane.limitsPanel.doneWithin.setText("5");
             rig.pane.limitsPanel.doneWithin.postActionEvent();
             assertEquals(5, rig.pane.limits.doneWithinPercent, 1e-9);

@@ -20,10 +20,12 @@ final class VeSettingsSection extends JPanel {
     /** [tag:ve_lean_rescue] The rich-only trim clear's setting, on by default. */
     static final String RESCUE_KEY = "clear_starving_trims";
     static final String RESCUE_TEXT = "Clear old ECU trims that starve a lean cylinder";
-    static final String RESCUE_TIP = "While live tuning writes and the ECU's short-term trim keeps adding fuel over an "
-        + "old trim that takes fuel out, live tuning sets the old trims near that point to 0 and asks the ECU to save "
-        + "them. This only ever adds fuel, but it changes what the ECU has learned. Off: no trim is ever written; an "
-        + "old trim can then keep a cylinder lean after a start, a fuel cut or at idle.";
+    static final String RESCUE_TIP = "An old trim that takes fuel out can keep a cylinder lean, also where its VE is right. "
+        + "While live tuning writes, it sets the old trims near such a point to 0 and asks the ECU to save them: when "
+        + "the ECU's short-term trim keeps adding fuel over the old trim or, with closed loop held off, when the "
+        + "cylinder reads lean. This only ever adds fuel, but it changes what the ECU has learned. Off: no trim is ever "
+        + "written; an old trim can then keep a cylinder lean after a start, a fuel cut or at idle, and at any load "
+        + "while closed loop is held off.";
     static final String TRIMS_TITLE = "ECU trims";
     /**
      * [tag:ve_wait_for_warm] Whether nothing is learned while the tune adds warm-up (coolant temperature) enrichment; on
@@ -44,8 +46,7 @@ final class VeSettingsSection extends JPanel {
         + "they are easier to read. Normal shows the middle of the last half second of readings and changes at most 3 "
         + "times a second; Strong the last 0.8 s, at most 2 times a second. A real change then shows about half a "
         + "second later (Strong: about a second). Off shows each reading as it comes. The tool keeps learning from "
-        + "every reading, and the target, the colours and the LEAN warning do not wait. You can change this while "
-        + "live tuning runs.";
+        + "every reading, and the target and the LEAN warning do not wait. You can change this while live tuning runs.";
     /** Height of the open section against the pane's, so that the tables keep the rest. */
     static final double MAX_SHARE = 0.4;
 
@@ -178,8 +179,7 @@ final class VeSettingsSection extends JPanel {
                 }
                 int most = (int) (pane.getHeight() * MAX_SHARE);
                 // What the pane keeps for the rest: the cylinder cards are never cut for the settings.
-                int left = pane.getHeight() - kept.getAsInt() - header.getPreferredSize().height
-                    - ((BorderLayout) VeSettingsSection.this.getLayout()).getVgap();
+                int left = pane.getHeight() - kept.getAsInt() - headerHeight();
                 return new Dimension(size.width, Math.max(0, Math.min(size.height, Math.min(most, left))));
             }
 
@@ -216,6 +216,11 @@ final class VeSettingsSection extends JPanel {
 
     boolean isOpen() {
         return toggle.isSelected();
+    }
+
+    /** The height the open section takes at least: its line, and the space below it. */
+    int headerHeight() {
+        return header.getPreferredSize().height + ((BorderLayout) getLayout()).getVgap();
     }
 
     /** Opens or closes the section and remembers it. */

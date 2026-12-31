@@ -24,6 +24,11 @@ import java.util.List;
  * {@link #COOL_DOWN_SECONDS} ago. The short-term trim is not asked to be constant or at its limit: the rear sensor is
  * too busy for that. {@link #plan} picks the cells. Nothing is
  * remembered here beyond the frames of the last seconds.
+ * <p>
+ * [tag:ve_trim_clear_loop_off] {@link #triggersLoopOff} decides where the ECU's closed loop is held off for the whole
+ * session: by the suspend live tuning keeps ([tag:ve_keep_armed]), or by the tune. There no short-term trim shows the
+ * old trim up, and nothing takes it back while the session runs, so the wideband itself says it: the cylinder reads
+ * lean while the ECU applies a trim that takes fuel out. {@link VeTrimClear} says when such a clear is safe.
  */
 final class VeLeanRescue {
     static final double HOLD_SECONDS = 1.0;
@@ -39,12 +44,21 @@ final class VeLeanRescue {
     static final double MIN_RATIO = 0.98;
     static final double MAX_RATIO = 1.30;
     static final double COOL_DOWN_SECONDS = 3;
+    /** [tag:ve_trim_clear_loop_off] With closed loop held off: the cylinder reads at least this lean (2 s mean). */
+    static final double MIN_LEAN_RATIO = 1.02;
     /** A trim below this (-0.5 %) is cleared; one at or above it counts as cleared. */
     static final double CLEAR_BELOW = -0.005;
     /** Engine running: at least this RPM. */
     static final double MIN_RPM = VeSampleGates.MIN_RPM;
     /** The ECU's closed-loop state; 0 is "Enabled", every other value says why it does not correct. */
     static final String CORRECTION_STATE = "stftCorrectionState";
+    /**
+     * [tag:ve_trim_clear_loop_off] The two of its values that live tuning can vouch for ({@code stft_state_e}): closed
+     * loop is off in the tune, and the tuning detector suspends it. The others (RPM, cranking delay, coolant) end by
+     * themselves at any moment, so they count as "may correct".
+     */
+    static final double STATE_OFF_IN_TUNE = 1;
+    static final double STATE_SUSPENDED = 2;
     /**
      * Of the sample gates' cut checks ({@link VeSampleGates#CUT_CHECKS}, each used where the INI declares it), the
      * ones the INI must declare, else the rescue stays off: fuel cut (also the rev limiter's), overrun cut, spark cut
@@ -60,6 +74,8 @@ final class VeLeanRescue {
         final boolean running;
         /** The ECU's closed loop is correcting (its state channel says enabled). */
         final boolean correcting;
+        /** [tag:ve_trim_clear_loop_off] The state channel says that the tune or the tuning detector holds it off. */
+        final boolean loopOff;
         /** Some cut or launch is active, or the frame does not say. */
         final boolean cut;
         /** The short-term trim applied to this cylinder, as a fraction. */
@@ -74,9 +90,15 @@ final class VeLeanRescue {
 
         Sample(double time, boolean running, boolean correcting, boolean cut, double stft, double appliedTrim,
                double ratio, double x, double y) {
+            this(time, running, correcting, false, cut, stft, appliedTrim, ratio, x, y);
+        }
+
+        Sample(double time, boolean running, boolean correcting, boolean loopOff, boolean cut, double stft,
+               double appliedTrim, double ratio, double x, double y) {
             this.time = time;
             this.running = running;
             this.correcting = correcting;
+            this.loopOff = loopOff;
             this.cut = cut;
             this.stft = stft;
             this.appliedTrim = appliedTrim;
@@ -92,37 +114,77 @@ final class VeLeanRescue {
      * @param lastClear when the table's last clear began, on the samples' clock; negative infinity for never
      */
     static boolean triggers(List<Sample> samples, double lastClear) {
+        double[] means = means(samples, lastClear, s -> s.correcting && s.stft >= MIN_STFT - TOLERANCE);
+        return means != null && means[0] >= MIN_RATIO - TOLERANCE && means[0] <= MAX_RATIO + TOLERANCE;
+    }
+
+    /**
+     * [tag:ve_trim_clear_loop_off] Whether a clear of this cylinder's table is due now where the ECU's closed loop is
+     * held off: as {@link #triggers}, but on every frame of {@link #HOLD_SECONDS} the state channel says that the tune
+     * or the tuning detector holds closed loop off, and over {@link #LOOK_BACK_SECONDS} the cylinder reads lean by
+     * {@link #MIN_LEAN_RATIO} or more. {@link #MAX_RATIO} then bounds the reading without the trim: a trim of -25 %
+     * alone reads 1.33, free air more than that also without its trim.
+     */
+    static boolean triggersLoopOff(List<Sample> samples, double lastClear) {
+        double[] means = means(samples, lastClear, s -> s.loopOff);
+        return means != null && means[0] >= MIN_LEAN_RATIO - TOLERANCE
+            && means[0] * (1 + means[1]) <= MAX_RATIO + TOLERANCE;
+    }
+
+    /** How lean the cylinder read over {@link #LOOK_BACK_SECONDS} when {@link #triggersLoopOff} held, as a fraction. */
+    static double leanLoopOff(List<Sample> samples) {
+        double[] means = means(samples, Double.NEGATIVE_INFINITY, s -> s.loopOff);
+        return means == null ? Double.NaN : means[0] - 1;
+    }
+
+    /**
+     * [tag:ve_trim_clear_loop_off] The loads at which {@link #triggersLoopOff} may begin a clear: every load. The one
+     * place that says so; {@link VeAutotune#highLoadRows} would narrow it to high load.
+     */
+    static boolean clearsLoopOffAt(VeAutotune tune, Sample at) {
+        return Double.isFinite(at.y);
+    }
+
+    /**
+     * What both triggers ask of the frames.
+     * @param held what else each frame of {@link #HOLD_SECONDS} must show
+     * @return the means of lambda over target and of the applied trim over {@link #LOOK_BACK_SECONDS}; null when the
+     *         frames do not hold
+     */
+    @Nullable
+    private static double[] means(List<Sample> samples, double lastClear, java.util.function.Predicate<Sample> held) {
         if (samples.isEmpty()) {
-            return false;
+            return null;
         }
         double now = samples.get(samples.size() - 1).time;
         if (!(now - lastClear >= COOL_DOWN_SECONDS)) {
-            return false;
+            return null;
         }
         double sum = 0;
+        double trims = 0;
         int count = 0;
         double newer = Double.NaN;
         boolean covered = false;
         for (int i = samples.size() - 1; i >= 0 && !covered; i--) {
             Sample s = samples.get(i);
             if (!Double.isNaN(newer) && newer - s.time > MAX_FRAME_GAP + TOLERANCE) {
-                return false;
+                return null;
             }
             newer = s.time;
             // Where the point is must be known on every frame: the block is planned around it.
             if (s.cut || !Double.isFinite(s.ratio) || !Double.isFinite(s.x) || !Double.isFinite(s.y)) {
-                return false;
+                return null;
             }
             sum += s.ratio;
+            trims += s.appliedTrim;
             count++;
-            if (s.time >= now - HOLD_SECONDS - TOLERANCE && !(s.running && s.correcting
-                    && s.stft >= MIN_STFT - TOLERANCE && s.appliedTrim <= MAX_APPLIED_TRIM + TOLERANCE)) {
-                return false;
+            if (s.time >= now - HOLD_SECONDS - TOLERANCE && !(s.running && held.test(s)
+                    && s.appliedTrim <= MAX_APPLIED_TRIM + TOLERANCE)) {
+                return null;
             }
             covered = s.time <= now - LOOK_BACK_SECONDS + TOLERANCE;
         }
-        double mean = sum / count;
-        return covered && mean >= MIN_RATIO - TOLERANCE && mean <= MAX_RATIO + TOLERANCE;
+        return covered ? new double[]{sum / count, trims / count} : null;
     }
 
     /** One trim cell to set to 0, with the trim it held when read. */
@@ -202,6 +264,12 @@ final class VeLeanRescue {
     @Nullable
     private final String correction;
     private final List<ArrayDeque<Sample>> history = new ArrayList<>();
+    /**
+     * [tag:ve_trim_clear_loop_off] Counts what ends an unbroken run of frames with closed loop held off: a frame that
+     * says anything else of closed loop, or nothing, and a gap. Also read on the link's thread.
+     */
+    private volatile int loopOffBreaks;
+    private double lastTime = Double.NaN;
 
     VeLeanRescue(IniFileModel ini, List<VeAutotune> tunes) {
         this.tunes = tunes;
@@ -289,9 +357,15 @@ final class VeLeanRescue {
         if (unavailable != null) {
             return;
         }
+        double state = frame.get(correction);
+        boolean loopOff = state == STATE_OFF_IN_TUNE || state == STATE_SUSPENDED;
+        if (!loopOff || !(frame.time - lastTime <= VeTrimClear.MAX_FRAME_GAP)) {
+            loopOffBreaks++;
+        }
+        lastTime = frame.time;
         double rpm = frame.get(VeSampleGates.RPM);
         boolean running = rpm >= MIN_RPM;
-        boolean correcting = frame.get(correction) == 0;
+        boolean correcting = state == 0;
         boolean cut = false;
         for (int i = 0; i < cutChannels.size(); i++) {
             double value = frame.get(cutChannels.get(i));
@@ -302,12 +376,20 @@ final class VeLeanRescue {
             VeAutotune tune = tunes.get(t);
             double ratio = t < wideband.length && wideband[t] != null ? Double.NaN : tune.leanness(frame.values);
             ArrayDeque<Sample> samples = history.get(t);
-            samples.addLast(new Sample(frame.time, running, correcting, cut, tune.stft(frame.values) - 1,
+            samples.addLast(new Sample(frame.time, running, correcting, loopOff, cut, tune.stft(frame.values) - 1,
                 tune.appliedTrim(frame.values), ratio, tune.ve.xValue(frame.values), tune.ve.yValue(frame.values)));
             while (!samples.isEmpty() && samples.peekFirst().time < frame.time - LOOK_BACK_SECONDS - 1) {
                 samples.removeFirst();
             }
         }
+    }
+
+    /**
+     * [tag:ve_trim_clear_loop_off] The same number at two moments: every frame between them said that closed loop is
+     * held off, and none was missing.
+     */
+    int loopOffBreaks() {
+        return loopOffBreaks;
     }
 
     /** The table's recent samples in time order. */

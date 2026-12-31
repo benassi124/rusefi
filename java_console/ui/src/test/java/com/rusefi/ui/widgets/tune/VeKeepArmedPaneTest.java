@@ -354,16 +354,19 @@ class VeKeepArmedPaneTest {
     void theStartWindowSaysWhatStaysOffFromStartUntilAfterStop() {
         VeLiveWindow.Suspended all = new VeLiveWindow.Suspended(true, true, true, true);
         assertEquals("From Start until about 20 seconds after Stop, the ECU keeps accel enrichment, closed loop, trim "
+                + "learning and the overrun fuel cut off (\"Suspend corrections after VE edits\" is on), so the ECU "
+                + "changes no learned trim by itself." + VeLiveWindow.KEEPS_SENDING + VeLiveWindow.GENTLE_THROTTLE
+                + VeLiveWindow.STFT_AFTER_STOP, VeLiveWindow.keptOff(all, true));
+        assertEquals("From Start until about 20 seconds after Stop, the ECU keeps accel enrichment, closed loop, trim "
                 + "learning and the overrun fuel cut off (\"Suspend corrections after VE edits\" is on), so its learned "
-                + "trims stay as they are and old trims are not cleared during the session." + VeLiveWindow.KEEPS_SENDING
-                + VeLiveWindow.GENTLE_THROTTLE + VeLiveWindow.STFT_AFTER_STOP, VeLiveWindow.keptOff(all, true));
+                + "trims stay as they are." + VeLiveWindow.KEEPS_SENDING + VeLiveWindow.GENTLE_THROTTLE
+                + VeLiveWindow.STFT_AFTER_STOP, VeLiveWindow.keptOff(all, false), "the session clears no trims");
         assertEquals("From Start until about 20 seconds after Stop, the ECU keeps accel enrichment and the overrun fuel "
                 + "cut off (\"Suspend corrections after VE edits\" is on)." + VeLiveWindow.KEEPS_SENDING
                 + VeLiveWindow.GENTLE_THROTTLE, VeLiveWindow.keptOff(new VeLiveWindow.Suspended(true, false, false,
             true), true));
         assertEquals("From Start until about 20 seconds after Stop, the ECU keeps closed loop off (\"Suspend "
-                + "corrections after VE edits\" is on), so old trims are not cleared during the session."
-                + VeLiveWindow.KEEPS_SENDING_ONE + VeLiveWindow.STFT_AFTER_STOP, VeLiveWindow.keptOff(
+                + "corrections after VE edits\" is on)." + VeLiveWindow.KEEPS_SENDING_ONE + VeLiveWindow.STFT_AFTER_STOP, VeLiveWindow.keptOff(
             new VeLiveWindow.Suspended(false, true, false, false), true));
         assertEquals(VeLiveWindow.NOTHING_KEPT_OFF, VeLiveWindow.keptOff(new VeLiveWindow.Suspended(false, false, true,
             false), true), "learning counts only with closed loop on");
@@ -372,7 +375,20 @@ class VeKeepArmedPaneTest {
         assertTrue(window.contains(VeLiveWindow.keptOff(all, true)), window);
         assertFalse(window.contains("After every change"), "one sentence, not two: " + window);
         assertFalse(window.contains("while changes come less than 20 s apart"), window);
-        assertFalse(window.contains(VeLiveWindow.CLEARS_TRIMS), "no clear during a kept session: " + window);
+        assertFalse(window.contains(VeLiveWindow.CLEARS_TRIMS), "closed loop shows no trim up: " + window);
+        assertTrue(window.contains(VeLiveWindow.CLEARS_TRIMS_LOOP_OFF), window);
+        assertEquals("Where a cylinder reads lean while an old trim takes fuel out, live tuning sets the old trims there "
+            + "to 0 and asks the ECU to save them: this only ever adds fuel. Cells beside it can then run rich until live "
+            + "tuning has been there; a locked cell stays so.", VeLiveWindow.CLEARS_TRIMS_LOOP_OFF);
+        for (boolean after : new boolean[]{true, false}) {
+            String cleared = VeLiveWindow.text(VeOldLimits.LIMITS, "from 75 kPa", VeLiveWindow.Trims.LEARNED, false,
+                false, false, false, true, all, after, "");
+            assertEquals(after, cleared.contains(VeLiveWindow.TRIMS_KEPT_CLEARED), cleared);
+            assertFalse(cleared.contains(VeLiveWindow.TRIMS_KEPT), "the trims do not all stay: " + cleared);
+            assertEquals(cleared.indexOf(VeLiveWindow.CLEARS_TRIMS_LOOP_OFF),
+                cleared.lastIndexOf(VeLiveWindow.CLEARS_TRIMS_LOOP_OFF), cleared);
+            assertTrue(cleared.contains(VeLiveWindow.CLEARS_TRIMS_LOOP_OFF), cleared);
+        }
         VeLiveWindow.Suspended learns = new VeLiveWindow.Suspended(false, true, true, true);
         String learning = VeLiveWindow.text(VeOldLimits.LIMITS, "from 75 kPa", VeLiveWindow.Trims.NONE, false, false,
             true, false, false, learns, true, "");
@@ -994,13 +1010,12 @@ class VeKeepArmedPaneTest {
     }
 
     /**
-     * [tag:ve_keep_armed_learns_no_trims] G4: a kept session clears no old trims, also while its suspend has lapsed. The
-     * tune has closed loop and the rescue on, every keep-armed write is refused, and the ECU's closed loop adds 22 % to
-     * the rear over an old learned trim of -18 % (below the clear's threshold): no trim cell is written, and Details
-     * says the old trims are not cleared during the session.
+     * [tag:ve_trim_clear_loop_off] G4: a kept session clears no old trims while its suspend has lapsed. The tune has
+     * closed loop and the rescue on, every keep-armed write is refused, and the ECU's closed loop adds 22 % to the rear
+     * over an old learned trim of -18 % (below the clear's threshold): no trim cell is written, as the ECU may learn.
      */
     @Test
-    void aKeptSessionClearsNoTrimsAlsoWhileTheEcuCorrectsAgain() throws Exception, IniParsingException {
+    void aKeptSessionClearsNoTrimsWhileTheEcuCorrectsAgain() throws Exception, IniParsingException {
         IniFileModel ini = VeAutotuneTestModel.rescueSuspendIni();
         ConfigurationImage image = VeAutotuneTestModel.suspendSettings(VeAutotuneTestModel.ltftCorrecting(
             VeAutotuneTestModel.image(METRIC)), true, true, false, 0, true);
@@ -1026,8 +1041,8 @@ class VeKeepArmedPaneTest {
             assertTrue(rig.pane.liveActive(), what);
             assertTrue(keeping.sent.size() >= 2, what);
             assertEquals(0, rig.ecu.trimWrites.size(), what);
-            assertTrue(rig.pane.detailsText().contains("old trims are not cleared during the session"),
-                rig.pane.detailsText());
+            assertEquals(CLEAR_ON_KEPT, trimClearLine(rig.pane.detailsText()));
+            assertTrue(rig.pane.detailsText().contains("\n  Clears this session: none"), rig.pane.detailsText());
         });
     }
 
@@ -1041,15 +1056,19 @@ class VeKeepArmedPaneTest {
         return details.substring(from, end < 0 ? details.length() : end);
     }
 
+    private static final String WHEN_LEAN = "an old negative trim is cleared when the cylinder reads 2 % lean or more for "
+        + "2 s where the ECU's long-term trim is -2 % or less, with no cut.";
     /**
-     * [tag:ve_keep_armed_learns_no_trims] Details where closed loop is off in the tune: the clear needs the ECU's closed
-     * loop correcting, so it never runs, whatever the detector setting.
+     * [tag:ve_trim_clear_loop_off] Details where closed loop is off in the tune: the clear goes by the wideband, whatever
+     * the detector setting.
      */
-    static final String CLEAR_OFF_NO_CLOSED_LOOP = "Off: closed loop is off in the tune. The clear needs closed loop, "
-        + "so no old trim is cleared.";
-    /** [tag:ve_keep_armed_learns_no_trims] Details in a tune with closed loop on that keeps the suspend armed. */
-    static final String CLEAR_OFF_KEPT = "Off: \"Suspend corrections after VE edits\" is on, so the ECU's closed loop "
-        + "stays off from Start to Stop. The clear needs closed loop, so no old trim is cleared.";
+    static final String CLEAR_ON_NO_CLOSED_LOOP = "On while live tuning writes: closed loop is off in the tune, so "
+        + WHEN_LEAN;
+    /** [tag:ve_trim_clear_loop_off] Details in a tune with closed loop on that keeps the suspend armed. */
+    static final String CLEAR_ON_KEPT = "On while live tuning writes: \"Suspend corrections after VE edits\" keeps the "
+        + "ECU's closed loop off then, so " + WHEN_LEAN;
+    private static final String CLEAR_WAITS = "Waiting: old trims can be cleared once the engine has run for a few "
+        + "seconds.";
 
     /** The trim clear's part of Details at three moments of one session, and whether it lists cuts it waits for. */
     private static final class ClearLines {
@@ -1104,33 +1123,34 @@ class VeKeepArmedPaneTest {
         result.cuts[at] = details.contains("Cuts it waits for: ");
     }
 
+    /** @param cuts whether the cuts it waits for are listed; they are known once frames of a session came */
     private static void allSay(String expected, boolean cuts, ClearLines lines, String what) {
         String[] moments = {"before Start", "in the session", "after Stop"};
         for (int i = 0; i < 3; i++) {
             assertEquals(expected, lines.lines[i], what + ", " + moments[i] + ": " + lines);
-            assertEquals(cuts, lines.cuts[i], what + ", " + moments[i] + ", cuts it waits for: " + lines);
+            assertEquals(cuts && i > 0, lines.cuts[i], what + ", " + moments[i] + ", cuts it waits for: " + lines);
         }
     }
 
     /**
-     * [tag:ve_keep_armed_learns_no_trims] Details gives the true reason why no old trim is cleared, on the INI with the
-     * rescue's channels, before Start, in a session and after Stop, for the four tunes: where closed loop is off in the
-     * tune (the owner's, MAP prediction) that it is off; where a tune with closed loop on keeps the suspend armed, that
-     * the setting keeps closed loop off from Start to Stop. Neither lists the cuts the clear would wait for: nothing
-     * waits there. A tune that does not keep the suspend armed reads as before, with its cuts.
+     * [tag:ve_trim_clear_loop_off] Details says what clears an old trim, on the INI with the rescue's channels, before
+     * Start, in a session and after Stop, for the four tunes: where closed loop is off in the tune (the owner's, MAP
+     * prediction) and where a tune with closed loop on keeps the suspend armed, that the wideband decides, and why. A
+     * tune that does not keep the suspend armed names the short-term trim. Each lists the cuts it waits for.
      */
     @Test
-    void detailsSayTheTrimClearIsOffInATuneThatKeepsTheSuspendArmed() throws Exception, IniParsingException {
+    void detailsSayWhatClearsATrimWhileClosedLoopIsHeldOff() throws Exception, IniParsingException {
         IniFileModel rescue = VeAutotuneTestModel.rescueSuspendIni();
-        allSay(CLEAR_OFF_NO_CLOSED_LOOP, false, trimClearLines("owner", rescue, new Node(), true, false, false, 0,
+        allSay(CLEAR_ON_NO_CLOSED_LOOP, true, trimClearLines("owner", rescue, new Node(), true, false, false, 0,
             false, null), "owner");
-        allSay(CLEAR_OFF_NO_CLOSED_LOOP, false, trimClearLines("MAP prediction", rescue, new Node(), true, false,
+        allSay(CLEAR_ON_NO_CLOSED_LOOP, true, trimClearLines("MAP prediction", rescue, new Node(), true, false,
             false, 2, false, null), "MAP prediction");
-        allSay(CLEAR_OFF_KEPT, false, trimClearLines("closed loop on", rescue, new Node(), true, true, true, 0, true,
+        allSay(CLEAR_ON_KEPT, true, trimClearLines("closed loop on", rescue, new Node(), true, true, true, 0, true,
             null), "closed loop on");
         ClearLines notKept = trimClearLines("detector off", rescue, new Node(), false, true, true, 0, true, null);
         for (int i = 0; i < 3; i++) {
-            assertTrue(notKept.lines[i].startsWith("On while live tuning writes: "), notKept.toString());
+            assertTrue(notKept.lines[i].startsWith("On while live tuning writes: clears an old negative trim when the "
+                + "ECU's short-term trim adds "), notKept.toString());
         }
         // The cuts it waits for are known once frames of a session came.
         assertTrue(notKept.cuts[1] && notKept.cuts[2], notKept.toString());
@@ -1138,20 +1158,20 @@ class VeKeepArmedPaneTest {
             true, false, false, 0, false, null);
         assertTrue(plain.lines[0].startsWith("Off: the INI does not report "), plain.toString());
         assertTrue(plain.lines[1].equals(plain.lines[0]) && plain.lines[2].equals(plain.lines[0]), plain.toString());
+        assertFalse(plain.cuts[0] || plain.cuts[1] || plain.cuts[2], "nothing waits: " + plain);
     }
 
     /**
-     * [tag:ve_keep_armed_learns_no_trims] A tune that keeps the suspend armed and whose stored trims are not yet proven
-     * loaded says the clear is off, never "Waiting: ... old trims can be cleared"; with the setting unchecked every tune
-     * says "Off: the setting is off.", and no cuts.
+     * [tag:ve_trim_clear_loop_off] A tune that keeps the suspend armed and whose stored trims are not yet proven loaded
+     * says what the clear waits for; with the setting unchecked every tune says "Off: the setting is off.", and no cuts.
      */
     @Test
-    void detailsSayTheTrimClearIsOffAlsoBeforeTheTrimsAreProvenAndWithTheSettingOff() throws Exception,
+    void detailsSayTheTrimClearWaitsUntilTheTrimsAreProvenAndThatTheSettingIsOff() throws Exception,
             IniParsingException {
         IniFileModel rescue = VeAutotuneTestModel.rescueSuspendIni();
-        allSay(CLEAR_OFF_NO_CLOSED_LOOP, false, trimClearLines("owner, trims not proven", rescue, new Node(), true,
-            false, false, 0, false, false), "owner, trims not proven");
-        allSay(CLEAR_OFF_KEPT, false, trimClearLines("closed loop on, trims not proven", rescue, new Node(), true, true,
+        allSay(CLEAR_WAITS, true, trimClearLines("owner, trims not proven", rescue, new Node(), true, false, false, 0,
+            false, false), "owner, trims not proven");
+        allSay(CLEAR_WAITS, true, trimClearLines("closed loop on, trims not proven", rescue, new Node(), true, true,
             true, 0, true, false), "closed loop on, trims not proven");
         Node off = new Node();
         off.setProperty(VeSettingsSection.RESCUE_KEY, "false");

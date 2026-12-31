@@ -425,6 +425,20 @@ final class VeLiveSession {
         if (!(cell.newVe < cell.oldVe)) {
             return cell;
         }
+        boolean unread = trimsCounted && (waitsForRun || !Double.isNaN(trimsUnreadSeconds(table)));
+        return floor(table, row, col, cell, unread ? null : trimRead[table], limits, true);
+    }
+
+    /**
+     * {@link #floor(int, int, int, VeCellProposal)} of a leaner proposal.
+     * @param trims the trims the ECU has, or null where they are not known; without {@link #trimsCounted} they do not
+     *              matter
+     * @param limits the limits the allowance goes by
+     * @param running live tuning runs; else a trim that comes back only after Stop ({@link #learnsAfterStop}) is one the
+     *                ECU gives back
+     */
+    private VeCellProposal floor(int table, int row, int col, VeCellProposal cell, @Nullable double[][] trims,
+                                 VeLimits limits, boolean running) {
         if (trimsMismatch(table)) {
             return cell.unread(VeCellProposal.TrimHold.MISMATCH);
         }
@@ -444,15 +458,18 @@ final class VeLiveSession {
             learns = trimLearns[table];
             afterStop = !learns && learnsAfterStop;
         } else {
-            if (trimsCounted && (waitsForRun || trimRead[table] == null
-                    || !Double.isNaN(trimsUnreadSeconds(table)))) {
+            if (trimsCounted && trims == null) {
                 return cell.unread(VeCellProposal.TrimHold.UNREAD);
             }
             learns = ecuRelearns(table, row, col);
             afterStop = !learns && relearnsAfterStop(table, row, col);
-            trim = trimsCounted ? trimRead[table][row][col] : 0;
+            trim = trimsCounted ? trims[row][col] : 0;
         }
-        double allowance = allowance(table, row);
+        if (!running) {
+            learns |= afterStop;
+            afterStop = false;
+        }
+        double allowance = allowance(table, row, limits);
         // [tag:ve_flagged_fuel_excess] The floor counts the factor as the removal was computed from it.
         double factor = cell.removalFactor();
         VeTrimFloor.Result limited = VeTrimFloor.limit(cell.newVe, cell.oldVe, factor, trim,
@@ -552,6 +569,34 @@ final class VeLiveSession {
             return cell.checkingSinceWrite();
         }
         return cell;
+    }
+
+    /**
+     * [tag:ve_after_stop] What the screen shows of a cell after this session's Stop: judged as the session judged it and
+     * the next Start judges it. The ECU's learned trims stay in the ECU, so they do not divide what the cell needs
+     * ({@link #proposal}); they hold a leaner VE back as in the session ([tag:ve_trim_floor]), by the trims the tab read
+     * last. The operator's limits count as they are set, and no session limit: the next Start begins a new one. A
+     * removal that waits for the readings since the cell's last write is shown as in {@link #shownProposal}. Display
+     * only; it decides nothing, and Apply's plan is another one ({@link VeAutotune#shownProposal}).
+     * @param newer the table's trims of a read newer than its own ones, or null for none
+     */
+    VeCellProposal stoppedProposal(int table, int row, int col, @Nullable double[][] newer) {
+        VeAutotune tune = tunes.get(table);
+        VeCellProposal cell = tune.proposal(row, col, 0, tune.isLocked(row, col), false);
+        if (cell.newVe < cell.oldVe) {
+            cell = floor(table, row, col, cell, newer != null ? newer : lastTrims(table), tune.limits(), false);
+        }
+        return cell.waitsForTrims() ? cell : tune.heldForReadingsSinceWrite(row, col, cell, tune.limits());
+    }
+
+    /**
+     * [tag:ve_after_stop] The table's own trims as they were read last; while they are read again and after a read that
+     * failed, the ones from before that ({@link #trimsRead}). Null where none are known.
+     */
+    @Nullable
+    double[][] lastTrims(int table) {
+        VeAutotune tune = tunes.get(table);
+        return tune.hasTrims() ? tune.trims() : trimRead[table];
     }
 
     /** The proposal's weight against {@link #dueWeight}. */
@@ -983,10 +1028,14 @@ final class VeLiveSession {
 
     /** The leaner step the floor allows in the row: its leaner step limit, at most 5 % or 2 % ([tag:ve_trim_floor]). */
     double allowance(int table, int row) {
+        return allowance(table, row, limits);
+    }
+
+    private double allowance(int table, int row, VeLimits limits) {
         if (!Double.isNaN(allowanceForUnitTest)) {
             return allowanceForUnitTest;
         }
-        boolean high = highLoad(table, row);
+        boolean high = tunes.get(table).highLoadRows(limits)[row];
         return VeTrimFloor.allowance(limits.maxStepDown(high), high);
     }
 
@@ -1005,7 +1054,8 @@ final class VeLiveSession {
     /**
      * The ECU's RAM holds the VE Restore wrote: the tables take it; it is not a live write. Their cells hold the fuel
      * added on flagged readings they held at Start ([tag:ve_flagged_fuel_excess]): Restore writes the VE of Start,
-     * or that VE from before Start moved the trims into it, which holds the same such fuel. The restored cells keep no
+     * that VE from before Start moved the trims into it, or after a move since the one that gives the fuel of Start
+     * ([tag:ve_restore_after_move]), which hold the same such fuel. The restored cells keep no
      * data ([tag:ve_restore_drops_data]): Restore undoes corrections the operator does not trust, and their data would
      * write them back at the next Start; the cells next to them keep theirs rescaled to the restored fuel.
      */
@@ -1112,6 +1162,43 @@ final class VeLiveSession {
             }
         }
         return false;
+    }
+
+    /**
+     * [tag:ve_restore_after_move] The fuel of Start, which Restore brings back once learned trims were moved into the VE
+     * after this session; null before, when the VE of Start gives it. What the session says it changed goes on counting
+     * from the VE at Start until then ({@link #restoredTo}).
+     */
+    @Nullable
+    VeStartFuel fuelAtStart;
+
+    /**
+     * [tag:ve_restore_after_move] Restore gave the ECU this VE for the fuel of Start: it is the starting VE from now on,
+     * and no cell counts as changed for the trims it holds.
+     * @param ve in {@link #veBytes} order
+     * @param image any image of this tune, for its layout
+     */
+    void restoredTo(byte[][] ve, ConfigurationImage image) {
+        ConfigurationImage holding = image.clone();
+        restore(holding, ve);
+        for (int t = 0; t < tunes.size(); t++) {
+            startBytes[t] = ve[t].clone();
+            Double[][] values = ConfigurationImageGetterSetter.getArrayValues(tunes.get(t).ve.field, holding);
+            for (int row = 0; row < values.length; row++) {
+                for (int col = 0; col < values[row].length; col++) {
+                    startFuel[t][row][col] = values[row][col];
+                }
+            }
+        }
+    }
+
+    /** The stored bytes of every table at Start, in {@link #veBytes} order. */
+    byte[][] startVe() {
+        byte[][] bytes = new byte[startBytes.length][];
+        for (int t = 0; t < bytes.length; t++) {
+            bytes[t] = startBytes[t].clone();
+        }
+        return bytes;
     }
 
     /** Writes the VE every table had at Start. */
@@ -1224,6 +1311,16 @@ final class VeLiveSession {
         return limitCells;
     }
 
+    /** "Rear: 12 cells changed, largest +8.0 %, 2 at the session limit of +50 % / -50 % per session". */
+    static String changedText(String name, int changed, double largest, int atLimit, VeLimits limits) {
+        String line = changed == 0 ? name + ": no cell changed"
+            : String.format(Locale.ROOT, "%s: %d %s changed, largest %+.1f %%", name, changed,
+            changed == 1 ? "cell" : "cells", largest * 100);
+        // words-6: no bracket inside a bracket.
+        return atLimit == 0 ? line : line + String.format(Locale.ROOT, ", %d at the session limit of %s", atLimit,
+            limits.sessionText());
+    }
+
     /** Per table: cells whose fuel differs from Start, the largest change, and cells at a session limit. */
     List<String> summary() {
         List<String> lines = new ArrayList<>();
@@ -1250,13 +1347,7 @@ final class VeLiveSession {
                 }
             }
             String name = VeTableView.cylinderName(tune.ve.title);
-            String line = changed == 0 ? name + ": no cell changed"
-                : String.format(Locale.ROOT, "%s: %d %s changed, largest %+.1f %%", name, changed,
-                changed == 1 ? "cell" : "cells", largest * 100);
-            if (limit > 0) {
-                // words-6: no bracket inside a bracket.
-                line += String.format(Locale.ROOT, ", %d at the session limit of %s", limit, limits.sessionText());
-            }
+            String line = changedText(name, changed, largest, limit, limits);
             int heldByTrim = held(t, true);
             if (heldByTrim > 0) {
                 line += String.format(Locale.ROOT, ", %d held by the ECU's trims", heldByTrim);

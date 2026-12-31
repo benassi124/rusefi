@@ -985,16 +985,16 @@ remote-support session sends none, and its texts promise nothing (`keepsArmed` i
 tuning, and its Details line says what the setting does after every change (`VeLiveWindow.CORRECTIONS_PAUSED`). Every
 other session with the setting on keeps the suspend armed, as every rusEFI INI has `veTable` on the settings page, so
 the text of **What Start does** and the status line have no other sentence for the setting. With the detector on the averaged idle
-hold stays off. A kept session clears no old trims (`VeTrimClear.Facts.on` is false there): its closed loop corrects
-only while the suspend has lapsed, and then the ECU learns trims again, so a clear planned from a read could take fuel
-out of a trim that grew meanwhile. The text of **What Start does** for a kept session leaves the clear's sentence out, and Details
-says that old trims are not cleared during the session. The clear's own line in Details gives the true reason when it
-never runs: after the setting off and the reasons that hold for good (missing channels, no trims added, firmware
-without trims, VE override, a remote session), a tune with closed loop off says so (`VeLiveWindow.CLEAR_OFF_NO_CLOSED_LOOP`,
-whatever the detector: the clear needs the ECU's closed loop correcting on every frame it looks at, which the ECU never
-reports with closed loop off; an INI that does not report the setting does not give this line), and a tune with closed loop on whose sessions keep the suspend armed (`keepsArmed`, also
-before Start) says that the setting keeps closed loop off from Start to Stop (`VeLiveWindow.CLEAR_OFF_KEPT`). Where
-the line says the clear is off in one of these ways, Details lists no cuts it would wait for.
+hold stays off. In a kept session the trim clear never begins on the short-term trim (`VeTrimClear.Facts.on` is false
+there): closed loop corrects only while the suspend has lapsed, and then the ECU learns trims again, so a clear planned
+from a read could take fuel out of a trim that grew meanwhile. It begins on the wideband instead
+([tag:ve_trim_clear_loop_off], below), and the text of **What Start does** says so (`VeLiveWindow.CLEARS_TRIMS_LOOP_OFF`,
+with `TRIMS_KEPT_CLEARED` for what can stay lean). The clear's own line in Details says "Off" with the reason where one
+holds for good (the setting off, missing channels, no trims added, firmware without trims, VE override, a remote
+session) or until the next Start, "Waiting" where one passes, and else what clears a trim: the wideband with closed
+loop off in the tune (`CLEAR_ON_NO_CLOSED_LOOP`; an INI that does not report the setting does not give this line) or in
+a tune whose sessions keep the suspend armed (`CLEAR_ON_KEPT`, `keepsArmed`, also before Start), the short-term trim
+otherwise. Where it is off for good, Details lists no cuts it would wait for.
 
 The texts name only what the tune has on (`VeLiveWindow.Suspended`): accel enrichment where the ECU suspends the
 tune's mode (`aeSuspended`), closed loop where `fuelClosedLoopCorrectionEnabled` is on, trim learning where
@@ -1020,7 +1020,7 @@ that an ECU restart ended. After a Restore whose upload changed bytes of the rea
 
 The ECU learns no trims while the suspend holds, so a session that keeps it counts the ECU as one that does not learn
 ([tag:ve_keep_armed_learns_no_trims], `VeKeepArmed.learnsTrims`): the trim reads and the session's learns flag take
-the not-learning path, and the trim clear stays off. Where the tune itself lets the ECU learn
+the not-learning path, and the trim clear goes by the wideband ([tag:ve_trim_clear_loop_off]). Where the tune itself lets the ECU learn
 (`VeKeepArmed.learnsAfterStop`, set on `VeLiveSession.learnsAfterStop`), the trims come back after Stop, but slowly:
 the firmware's defaults (`default_fuel.cpp`) give the short-term trim at most 5 % with a 30 s time constant and the
 long-term trim 300 s at cruise, 3000 s at idle, 30 s at power and 1500 s on overrun, and only while the engine runs in
@@ -1040,12 +1040,15 @@ off, **What Start does** and Details say so after the gentle-throttle sentence (
 value, usually a minute or two to correct, at most the tune's short-term trim limit); with closed loop off in the tune
 that text does not show. A cell held by such a trim shows "Trim -8 % holds it - move
 on" with the tooltip "The ECU gives no trim back until after Stop." (cells the firmware never learns keep "Move
-trims"). This is the owner's decision "one step ahead": the trim floor lets the VE go one leaner step ahead of a trim
+trims"), and after Stop with "A new Start takes more out once the ECU gives it back." ([tag:ve_after_stop]).
+This is the owner's decision "one step ahead": the trim floor lets the VE go one leaner step ahead of a trim
 that takes fuel out, and where the ECU cannot give the trim back, as in a kept session until after Stop, the cell's
 base fuel stays up to that step short; `VeKeepArmedTrimsTest` measures a hold on a cell 8 % rich with trims of -8 %
 179 of 180 s more than 4 % lean in a kept session (0.7 s with the detector off, 43 s with the detector on and no
 keep-armed), and in a ride every second the engine spends at such a cell (36 to 38 s). `VeLiveDyno` gives trims back
-within seconds, far faster than the firmware, so its recovery after Stop says nothing about the real one. With closed
+within seconds, far faster than the firmware, so its recovery after Stop says nothing about the real one. These
+numbers are without the trim clear; with it such a cell reads lean, its trims are cleared and its VE follows
+(`VeMinusTrimHighLoadTest`), so only what reads less than 2 % lean stays until after Stop. With closed
 loop off in the tune the written VE is the same as for a session that is told what the tune lets the ECU learn.
 
 **LTFT storage (firmware).** The reset command (`cmd_ltft_reset`) clears both banks' trims in RAM only. LTFT is
@@ -1109,7 +1112,8 @@ gives less fuel than before and without them never less than the target, also be
 landed only some cells, since VE and trims interpolate with the same non-negative weights. With the trims cleared, any
 VE but the in-between one and the target goes to the in-between one first for the same reason. A STOP is final and its
 text says which VE runs, whether the trims count, what that does to fuel (for a mix, by the cells it can hold), and
-one thing to do; pressing Move trims, Start or Apply again with the engine stopped is the only way on. No status line
+one thing to do; pressing Move trims, Start or Apply again with the engine stopped is the only way on, but Restore
+starting VE also ends a move that began after the session ([tag:ve_restore_after_move]). No status line
 or checklist item asks to stop the engine for the trims, and "Trims moved. Start the engine." shows only while live
 tuning waits for the engine after Start finished an owed move. A stop without fresh live data may be the ignition
 switched off, so trims the move had cleared count as unknown then; a stop after the clear says that a key cycle brings
@@ -1258,17 +1262,49 @@ VE writes VE only. When the restored VE gives at least one cell less VE than the
 Cancel unless fresh live data shows the engine stopped, saying how many cells and the largest cut, and whether the
 engine is running or live data does not show it stopped (`VeLiveWindow.restoreQuestion`,
 `VeAutotunePane.restoreConfirm`); it works the cut out again after the answer and writes nothing when the session went
-or the cut grew. It restores at once only with the engine shown stopped or when no cell gets less VE. Restore after
-an explicit Move trims writes the VE at Start, which already holds the moved trims, so it does not bring the trims
-back. The whole session is one undo step in Tuning. Live tuning never pauses or slows
-for a lean reading, least of all at high load: `VeLiveGuard` only warns (from the lower of the high-load setting and
-75 kPa) while fuel keeps being added. A wideband that does not read (not valid, no lambda, or in its 1 s readiness wait)
-only makes its cylinder wait: nothing is learned from it, no lean line counts it, and while the engine runs at or above
-the running RPM (600) its card says "waiting: wideband not ready" on every frame, over any other passing reason but a
-gap in the live data (below that RPM, cranking included, the RPM reason shows as with a stopped engine), while the other
-cylinder is tuned and keep-armed goes on; its table is learned and written again in the same session once the wideband
-reads. On an ECU that heats the widebands only while the engine runs ("Force O2 sensor heating" off) that
-wait follows every engine start. After a confirmed write
+or the cut grew. It restores at once only with the engine shown stopped or when no cell gets less VE.
+[tag:ve_restore_after_move] Restore brings back the fuel of Start, not only its VE: once Apply to ECU or Move trims has
+begun to move learned trims into the VE after the session, it writes per cell the VE at Start x (1 + trim at Start)
+/ (1 + trim the ECU has now), on the table's grid (`VeStartFuel`). So it holds the trims of Start while they are
+cleared, is the VE at Start to the byte when the ECU restarted and loaded them again, and also fits when the ECU learned
+before or since that move or trims were moved twice. Where Start's own read of the trims failed, the first good read
+while live tuning runs on that connection counts as the trims at Start: not one taken while the ECU may still load its
+stored ones, and none after a reconnect. Without any the ones moved count; a tune that did not apply its trims at Start
+had none. A negative trim of Start that was cleared without going into the VE is not counted in: the cell gets at least
+its VE at Start. That is one left out by the move, one cleared by the lean rescue, and one cleared by hand that still
+reads 0 right before the move; one cleared by hand that the ECU learned again by then counts as at Start. The trims are
+read at the press; when that fails, when the ECU may still load its stored ones ([tag:ve_trim_load]), or when the ECU
+restarted, the connection changed or another session began during the read or while the question was open, nothing is
+written. Where a cell gets less VE for more than 0.5 % of trim that the ECU learned since, also on top of a moved trim
+it holds again, Restore's line says that it runs leaner if the ECU is switched off before it saved that trim
+(`VeAutotunePane.COUNTS_ON_TRIMS`). Else, where no trim of Start is in the VE written and yet it is not the VE at Start,
+the line says that it is adjusted for the trims learned since (`VeAutotunePane.ADJUSTED`). The move's record stays in
+force until the ECU holds the VE, so trims that come back after a write it never took, or after an Undo, are still
+found; then `VeTrimDebt.restored` treats that VE as one that holds the trims, so its Burn also has the ECU save the
+cleared trims, and an unfinished move ends. With the moved trims back in the ECU the VE written is the one they belong
+to (`VeTrimDebt.ownVe`): one that live tuning or a hand edit makes from it holds none of them, however near it comes to
+the moved VE, so they are not cleared on it. The record keeps all it knows of the move, so the VE that an Undo of
+Restore brings back holds them, and so does every VE made from that one. The tab sees each step and knows from which of
+the two a VE was made (`VeTrimDebt.sees`). After steps it did not see (it was hidden, a tune was loaded or the console
+started again) the VE belongs to the one whose values it has in most of the cells where they differ; with neither, the
+rule for every other move decides. Trims that are gone from the VE they belong to were cleared by hand, so Start does
+not move them again. A Start that finds moved trims on a VE they belong to settles the move
+(`VeAutotunePane.settleAtStart`). The record itself stays at least until the check of a new connection, as the ECU's
+flash may hold a VE with the trims in and Undo may bring one back; that check keeps it only while it carries the trims
+of an earlier move or the VE burned last has the trims in. An ECU that restarted while the VE was on its way is checked
+for the moved trims again. Restore is off while the ECU already runs that VE by the trims last read, which outside live
+tuning are read again only once the engine stops or after a reconnect. With no move since the session it writes the VE
+at Start, also when the ECU learned on after Stop; the button's hover text says which of the two it brings back. The
+whole session is one undo step in Tuning.
+Live tuning never pauses
+or slows for a lean reading, least of all at high load: `VeLiveGuard` only warns (from the lower of the high-load
+setting and 75 kPa) while fuel keeps being added. A wideband that does not read (not valid, no lambda, or in its 1 s
+readiness wait) only makes its cylinder wait: nothing is learned from it, no lean line counts it, and while the engine
+runs at or above the running RPM (600) its card says "waiting: wideband not ready" on every frame, over any other
+passing reason but a gap in the live data (below that RPM, cranking included, the RPM reason shows as with a stopped
+engine), while the other cylinder is tuned and keep-armed goes on; its table is learned and written again in the same
+session once the wideband reads. On an ECU that heats the widebands only while the engine runs ("Force O2 sensor
+heating" off) that wait follows every engine start. After a confirmed write
 `VeCellStatistics.veChanged` rescales the data around a changed cell by the fuel change at the corners its points
 saw, so pull edges keep their evidence; a changed cell keeps `KEEP_SHARE` (half) of the weight of its rescaled points,
 so its next correction comes sooner. Two corrections of a cell are spaced by the decisions' pace (`VeLiveWriter.tick`:
@@ -1311,10 +1347,10 @@ at high load fuel comes out only once readings taken since the change read rich 
 measure so far (`VeLiveSession.shownProposal`, `VeCellProposal.checkingSinceWrite`); the decisions use the proposal
 itself. The stopped view after Stop (also where the stopped session took no more fuel out of the table), a pane with
 data and no session, and Apply follow the same rule (`VeAutotune.waitsForReadingsSinceWrite`, which `VeLiveSession`
-calls too): such a cell shows as above, the "Now:" line counts it under checking, and the Apply plan makes no data
-change there, as in a cell still collecting (`VeAutotune.heldForReadingsSinceWrite`). Apply is offered only where its
-plan holds a change (`VeAutotune.ready`): where every change waits, Apply says "No cell has enough data to change
-yet. Go on with the preview."
+calls too): such a cell shows as above, the counts have it under Ride more, or under Still off once its readings since
+the write read outside the band, and the Apply plan makes no data change there, as in a cell still collecting
+(`VeAutotune.heldForReadingsSinceWrite`). Apply is offered only where its plan holds a change (`VeAutotune.ready`):
+where every change waits, Apply says "No cell has enough data to change yet. Go on with the preview."
 Below the warning rows nothing changes. Its cost: a truly rich written cell whose readings since the write
 sit at the edge of the band can stay about 2 % rich (`VeKeptDataRemovalTest`). Restore starting VE leaves the cells it restores no data at all, so the data of the corrections it undoes
 cannot write them back at the next Start; the cells next to them keep theirs, rescaled to the restored fuel
@@ -1336,27 +1372,33 @@ what the writer expected count as the operator's), and each edited cell starts f
 (`VeLiveSession.handEdited`), so Restore never undoes a hand edit and Change % and the session limit count from it; in
 the VE from before a trim move, which Restore writes only while the ECU holds the moved trims again, the cell holds the
 operator's value divided by 1 + its moved trim, on the VE grid, so it keeps the operator's fuel; the Change % caption
-and the cell's tooltip say so. While Tuning still sends an edit of the operator's, live tuning waits with "Paused:
-Tuning is sending your edit to the ECU." (`VeLiveWriter.EDIT_IN_TRANSIT`) for up to 10 s from the first edit the ECU
-does not hold yet (further edits do not start the 10 s again) and goes on once the ECU holds it; after that the text
-that the ECU may have restarted shows. Structural changes end live tuning with a plain reason (`structuralEnd`): the VE
-tables' axes, the tune's size, `fuelAlgorithm`, `veOverrideMode`, `useSeparateVeForIdle`, `idleVeOverrideMode`
-(`VeTuneChange.structuralField`), another set of VE tables, and a flip of what the session fixed at Start: whether the
-ECU counts its trims (`ltft_correctionEnabled`) and "Suspend corrections after VE edits". A Burn keeps the
-session. A tune review open in Tuning pauses it: no live write, no keep-armed write and no trim clear (`liveHold`,
-`keepArmedFacts`), and it runs on once the review closes; a VE that changes while a review is open or before the pane's
-next refresh after it closed (`reviewSeen`) is a loaded tune, which ends the session and clears its data: nothing of it
-is left to restore. Manual write mode pauses it the same way (`VeLiveWriter.MANUAL_PAUSE`); a write already in flight
-then is still confirmed when the ECU's RAM holds it, and its 10 s to confirm do not run during a review or manual write
-mode but start again on the first tick after. The collected-data line (also the one after a reconnect to the same tune)
-shows for 30 s; a new event replaces it and Start clears it. Another console tab in front does not stop live tuning: the
-refresh timer and the frame listener keep running while live tuning runs or waits to begin, and the tab's label (never
-its title, the key for icons, selection and the saved order) reads "VE Autotune - LIVE" while live tuning runs or waits
-to begin (the tab component, or the first label inside it). Closing the console disposes its window, which ends live
-tuning as Stop does (record and preferences saved) before the console saves its configuration; a tab dragged to a new
-place in the open window keeps it. The pane takes a live write into its tables on the
-refresh timer's next tick (100 ms), and only on the link the write went out on: a link that drops in that window ends
-the session as a change of the tune outside live tuning, also where the ECU's RAM holds the write
+and the cell's tooltip say so. After Stop the tables take every VE that is not the session's own write: once one came
+from elsewhere (a hand edit, Undo, an Apply, another tune), the VE the session wrote last is an edit too when it comes
+back (`VeAutotunePane.editedAfterStop`, until the next Start). Restore starting VE is the session's own write, not an
+edit, unless the tables were read again since Start (Reset data, an Apply, or Move trims): the tab then takes the VE
+Restore writes, the one at Start or the one with its fuel ([tag:ve_restore_after_move]), like any VE from elsewhere, and
+says "VE cells were restored: they and the cells around them lost their data; the rest is kept.", or nothing where there
+is no data to lose. While Tuning still sends an edit of the operator's, live tuning waits
+with "Paused: Tuning is sending your edit to the ECU." (`VeLiveWriter.EDIT_IN_TRANSIT`) for up to 10 s from the first
+edit the ECU does not hold yet (further edits do not start the 10 s again) and goes on once the ECU holds it; after that
+the text that the ECU may have restarted shows. Structural changes end live tuning with a plain reason
+(`structuralEnd`): the VE tables' axes, the tune's size, `fuelAlgorithm`, `veOverrideMode`, `useSeparateVeForIdle`,
+`idleVeOverrideMode` (`VeTuneChange.structuralField`), another set of VE tables, and a flip of what the session fixed at
+Start: whether the ECU counts its trims (`ltft_correctionEnabled`) and "Suspend corrections after VE edits". A Burn
+keeps the session. A tune review open in Tuning pauses it: no live write, no keep-armed write and no trim clear
+(`liveHold`, `keepArmedFacts`), and it runs on once the review closes; a VE that changes while a review is open or
+before the pane's next refresh after it closed (`reviewSeen`) is a loaded tune, which ends the session and clears its
+data: nothing of it is left to restore. Manual write mode pauses it the same way (`VeLiveWriter.MANUAL_PAUSE`); a write
+already in flight then is still confirmed when the ECU's RAM holds it, and its 10 s to confirm do not run during a
+review or manual write mode but start again on the first tick after. The collected-data line (also the one after a
+reconnect to the same tune) shows for 30 s; a new event replaces it and Start clears it. Another console tab in front
+does not stop live tuning: the refresh timer and the frame listener keep running while live tuning runs or waits to
+begin, and the tab's label (never its title, the key for icons, selection and the saved order) reads "VE Autotune -
+LIVE" while live tuning runs or waits to begin (the tab component, or the first label inside it). Closing the console
+disposes its window, which ends live tuning as Stop does (record and preferences saved) before the console saves its
+configuration; a tab dragged to a new place in the open window keeps it. The pane takes a live write into its tables on
+the refresh timer's next tick (100 ms), and only on the link the write went out on: a link that drops in that window
+ends the session as a change of the tune outside live tuning, also where the ECU's RAM holds the write
 (`VeAutotuneLivePaneTest.aDropRightAfterALiveWriteEndsTheSessionAsATuneChange`). The trim check's 10 s answer time
 (`VeTrimDebtCheck`) is counted in `tickDebt`, which runs from that timer while the tab shows and, with the tab hidden,
 while live tuning runs or waits to begin.
@@ -1410,9 +1452,56 @@ is the session's newest read, so the floor's hold ends by itself for cleared cel
 cell: at or above -0.5 % is cleared (the ECU may have learned it meanwhile); a written cell still at its old value,
 while the ECU's stored trims are proven loaded, means the ECU does not take trim writes, and the rescue is off until
 the next Start; should the load read unproven by then, old values back may be a late load, so the clear just ends and
-the next decision reads afresh. A lost link, Stop or an engine stop ends a clear where it is; every such state only
-adds fuel, and nothing is resumed. The only memory that decides anything is each table's cool-down and that "off";
-the session's records of its clears are for Details only.
+the next decision reads afresh. A lost link, Stop or an engine stop ends a clear where it is, and no cell is written
+later. That only adds fuel for as long as the ECU runs on; what its flash holds is the next paragraph's matter. The only
+memory that decides anything about a clear is each table's cool-down and that "off"; the session's records of its clears
+are for Details only.
+
+[tag:ve_trim_clear_save_owed] **The save a clear owes.** The zeros of a clear are in the ECU's RAM only, and its flash
+holds the old trims until it saves (`ltftwrite`; nothing is saved at power-off or with a burn). Meanwhile live tuning
+rightly lowers the VE of a neighbour in the block whose minus trim was right. With that VE burned and the zeros not
+saved, the next key cycle puts the old trim on top of it, and the cylinder runs lean by the whole trim (-12.5 % is 14 %
+lean). Old trims on the old VE are safe, and so are zeros on either VE. So `VeTrimClearSave`, which belongs to the pane
+and outlives clear and session, owes the save from the first 0 that may have gone out until the ECU took a save command
+sent after the last one, however the clear ended: read-back failed or late, Stop, a pause, an engine stop, the setting
+switched off, a lost link. What is owed is kept in memory only: a tab or console that closes makes at most one last try,
+burns nothing and does not wait for the answer, and a console that starts again knows nothing of it. The save goes out
+as soon as no VE write goes first (`Facts.free`), live or stopped, with the tab hidden and in Manual write mode too, as
+a save changes no tune; at most that one short command is ahead of a VE write. Without an answer in 3.5 s the tab asks
+again after 5, 10, 20, 40 and then every 60 s.
+
+Every Burn of the tab (Stop, Restore starting VE, "Burn to ECU") waits for that save first
+(`VeAutotunePane.trimSaveFirst`), usually some tenths of a second and at most 3 s, as long as the command queue gives
+the ECU to answer. Then the Burn goes without it and the save stays owed; a save that went out later, or whose answer
+comes later, lands after the Burn. The one exception is a VE that trims were moved into and that is not burned yet
+(`VeAutotunePane.movedUnburned`, [tag:ve_trim_move]): saved first, a key cycle would bring back the VE from before the
+move without its trims, so there the Burn goes first and the save follows it. Tuning's own Burn knows nothing of the
+save.
+
+Start pressed while the Burn of a Stop waits for the save keeps that Burn (`beginLive`): it goes when the save is
+answered or the 3 s since that Stop are over, with what live tuning wrote until then, and a clear that the new session
+begins does not hold it past them. Another Stop starts the 3 s anew, as its session may have cleared more trims. Where
+the link goes during the wait the Burn stays owed: the same ECU gets it on the next link, after the save or after the
+full 3 s there, also where it lacks the last write (`owedVeHere`); an ECU that restarted meanwhile runs its burned VE
+again and gets none. A Burn sends the whole working tune, so it is every Burn asked for so far (`burnNow`): Stop and the
+button together burn once, and only a Burn that still waits for the last write of a stopped session or of Restore goes
+out after it. Closing the tab or the console drops a Burn that Stop still owes (it waits for the last write or for the
+save): the ECU's flash keeps the VE it had, and the console's exit question offers the Burn. Burning at once there could
+put a lowered VE under the old trims.
+
+A save sent while the ECU may not have loaded its stored trims would write zeros over them. So it goes out only on the
+run of the ECU the zeros were written in (same connection, no restart seen), with fresh live data that shows no load
+pending. On any other the trims are read first and count only once the load is proven. Most of the cells still at 0
+means that the zeros are there, and the save goes out. Most of them back means that the ECU restarted: nothing is left
+to save. If a changed VE was burned meanwhile, the line says that the old trims are back and how lean that can be, also
+after Restore starting VE: the cell the clear was for is lean with them on that VE too. It says to press Start, which
+clears them again, or with the setting off (`Facts.clears`) to switch it on first; while a session runs (`Facts.live`)
+it says nothing of Start, as the button reads Stop. It stays until a Start with the setting on or until a read shows
+them gone. "Took the command" is all the console knows: where the storage is not ready (USB holding the SD card) an
+acknowledged save may never land, and nothing on the main screen says so; live tuning clears the trims again where a
+cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
+`VeTrimClearUnsavedTest` runs each ending, the burn and a key cycle on `VeTrimRide`, whose ECU has a flash;
+`VeTrimClearSaveTest` has what is owed.
 
 With the setting on, the checks that the ECU's trims are unchanged (the read after a reconnect, Restore starting VE
 after a restart) take every cell that held a negative trim and now reads 0 as unchanged
@@ -1420,14 +1509,16 @@ after a restart) take every cell that held a negative trim and now reads 0 as un
 it. With the setting off they are as without the clear. The line in its own label
 beside live tuning's messages ("Rear: cleared 16 old ECU trims near 5500 rpm, 98 kPa (largest -18 %); the ECU's
 short-term trim was adding +12 % to make up for them. This only adds fuel; nothing to do. The ECU was asked to save
-them.") stays 30 s and never replaces a lean warning; so does the "did not take the clear ... until the next Start"
-line. "Asked to save" is all the console knows: the firmware only queues `ltftwrite`, and with no storage ready the
-save stays pending. Details keeps each clear until the next Start, also over a key cycle with the console left open
+them.") stays 30 s, not over a restart of the ECU, and never replaces a lean warning; so does the "did not take the clear
+... until the next Start" line. Until the ECU took the save it ends "This only adds fuel. Not saved in the ECU yet: leave
+the ignition on." instead. A save that stays owed for more than 1 s without a clear running is said in the same place for
+as long as it lasts (`VeTrimClearSave.note`). "Asked to save" is all the console knows: the firmware only queues
+`ltftwrite`, and with no storage ready the save stays pending. Details keeps each clear until the next Start, also over a key cycle with the console left open
 (time, table, cells with rpm/load and old trim, written, read back, save asked for, why it ended early, and "Now:"
 what the newest trim read shows of its cells, so a key cycle that brought the old trims back shows), the cuts it
 waits for in plain words, the closed-loop state and the largest negative trims of the newest read. With the setting
 on, the trims paragraph of **What Start does** says the trims are counted and ends with the clear's sentence
-(`VeLiveWindow.TRIMS_STAY_CLEARED`, `CLEARS_TRIMS`), so it never also says that nothing is moved.
+(`VeLiveWindow.TRIMS_STAY_CLEARED`, `CLEARS_TRIMS` or `CLEARS_TRIMS_LOOP_OFF`), so it never also says that nothing is moved.
 `VeLeanRescueDynoTest` runs it on `VeLiveDyno` with a key cycle that loads the trims the ECU's flash holds;
 `VeLeanRescuePaneTest.aRicherUploadNeverWaitsBehindTheClearOnTheLink` proves on one shared serial link
 (`VeApplySequenceTest.FakeEcu.Link`) that an upload adding fuel reaches the ECU at most one request piece later than
@@ -1436,6 +1527,66 @@ the save does not go over that link but over the command queue (`CommandQueue.wr
 short text command when it gets to it, without asking again whether an upload waits: at most that one command can go
 out ahead of an upload that just became due. The fakes take a cell write as the bytes and offset sent, decoded as the
 console reads the trims (`FakeEcu.landed`), so the tests' "only 0 into a negative cell" checks what is sent.
+
+[tag:ve_trim_clear_loop_off] **The clear with closed loop held off.** While the suspend is kept, or with closed loop off
+in the tune, no short-term trim shows an old trim up and the ECU takes none back, so a cylinder whose VE is right runs
+lean by its whole negative trim, at any load. `VeLeanRescue.triggersLoopOff` then goes by the wideband: for the last 1 s
+on every frame the engine runs, `stftCorrectionState` is 1 (off in the tune) or 2 (suspended) and the applied trim is at
+most -2 %; over the last 2 s no cut, RPM and load known, no gap, the mean of lambda over target at least 1.02
+(`MIN_LEAN_RATIO`) and that mean times (1 + mean applied trim) at most 1.30, so that a cell under a trim of -25 % counts
+and free air does not. The other states (3 RPM, 4 crank delay, 5 coolant) do not count, as they can end at any moment.
+`VeLeanRescue.clearsLoopOffAt` is the one place that says at which loads it works: all. Block, order, cool-down and the
+rule that VE writes go first are the same as above. A neighbour in the block whose own negative trim was right reads rich
+by that trim until its VE has followed: about 3 s after the engine gets there, and only where live tuning may write. A
+locked neighbour stays rich, and so does one the engine did not visit before Stop; **What Start does** says both.
+
+In Manual write mode no such clear starts, and one that runs ends (`Facts.onLoopOff`): the status says that tuning is
+paused, and no trim is written then; only a save still owed goes out. The other pauses of live tuning do not stop it, as the suspend is kept armed
+through them on purpose.
+
+A 0 must never replace a trim that has grown to a positive one, so such a clear counts on the ECU having learned nothing
+since before its read. The firmware does not learn while the short-term trim is not enabled (`learn()` in
+`long_term_fuel_trim.cpp`), and a short-term trim comes back after a suspend at its old value, so a small negative trim
+can pass 0 within 0.1 s of the suspend's end: a newest frame that still says "suspended" is not enough. The clear
+therefore has an end time, fixed before the read goes out (`Facts.learnsNothingUntil`): 20 s after the newest rear-table
+write the ECU took (`VeKeepArmed.tookAt`), less a margin of 2 s, or none where closed loop is off in the ECU's RAM. A
+frame with closed loop correcting, any other or unknown state, or a gap of more than 1.5 s ends it too
+(`VeLeanRescue.loopOffBreaks`), and each cell write is decided again on the link's thread: the end time, those frames, a
+newest frame at most 1.5 s old with the engine running, and the setting in the console's copy of the ECU's RAM
+(`learnsNothingOnLink`), which only that thread changes. The next decision then reads afresh. Within those bounds the
+read's age does not matter. The 1.5 s (`VeTrimClear.MAX_FRAME_GAP`) is the age up to which live data counts as fresh
+everywhere (`LiveChannelFeed.STALE_MILLIS`): live data waits while the trims are read, so a shorter limit would end every
+clear on a slow link before its first write. The end time does not depend on it. Keep-armed writes go on during such a clear (`VeTrimClear.holdsLink`), or a slow one would
+let the suspend run out. `VeTrimClearLoopOffTest` lets the suspend lapse between read and write and during the writes and
+stops the frames; `VeMinusTrimHighLoadTest` has what the engine and the tab do, with right, lean and rich cells.
+
+Where a negative trim stays because no clear can run, a red lean card says no more fuel is coming, with
+"the ECU's learned trim takes 15 % out here" as the reason (`VeAutotunePane.leanByLeftTrim`), and "adding fuel" only
+where a richer write of more than 4 % is due, a clear can begin, or the trim does not explain the reading. A smaller
+write can end a reading just above the limit of 15 % (up to about 19 %), but the cylinder stays lean by nearly the whole
+trim, so the card still says to end the pull. The trim explains the reading while the cylinder would be about right
+without it (`VeLiveGuard.rightWithoutTrim`): the mean of the last 1 s of lambda over target, times (1 + trim), is under
+1.02, and from then on until it reaches 1.06. One limit in place of the two makes the words change about once a second
+where the VE is 3 to 5 % lean and the readings scatter by 3 %; 1.03 and 1.05 are too close together for that. It is kept
+over every frame, not only while the card is red, so the card starts with the right words. The target is the one live
+tuning aims at, target / (IAT x CLT) ([tag:ve_effective_target]), not the richer one the warning itself goes by: with an
+IAT coefficient of 0.95 a right cell reads 5 % over the table's target and gets no fuel, and with 1.04 a cell whose VE is
+7 % lean reads 3 % over it and does. A cell that was right and turns lean by its VE gets its richer write only once its
+average has followed. The target box of a cell that is Done then says "Trim -15 % holds it -
+Move trims", or "- move on" where the ECU gives the trim back by itself or under a VE override
+(`VeTableCells.Source.leftTrim`), live and after Stop; the counts and the To do view still take the cell as done. With
+closed loop correcting, or where the cylinder reads within "Leave alone within" with the trim, the box stays "Done -
+move on". A session that changed no VE but cleared trims ends with "Old ECU
+trims were cleared." in place of "Nothing was changed.".
+
+A clear whose cells went out but were never read back (the read-back failed, or Stop came during the writes) claims
+nothing until the trims are read again, by whatever read comes first (`VeTrimClear.unread`): the stopped line says "Old
+ECU trims may have been cleared: they were not read back.", Details says "not read back" with no "Now:" for that
+clear and "not read since the last clear." for the largest negative trims, and the box and the hover show no trim for its
+cells. A running session asks for
+that read by itself. The read for a locked cell's line counts too ([tag:ve_locked_fit]), and what the texts say of the
+clears goes by the newest read of either kind (`VeAutotunePane.newestTrims`). A clear that was read back and found
+refused keeps "Nothing was changed.".
 
 **Effective target.** [tag:ve_effective_target] Because F counts the IAT and CLT coefficients as intended fuel, live
 tuning aims at lambda = target / (IAT x CLT): the tune's temperature enrichment stays on top of the VE, so with 4 %
@@ -1507,8 +1658,9 @@ stale, on an AFR/lambda change, on a new choice, and once the window ran empty: 
 the window counts as now (a remote link's clock can step back); by more, it starts fresh with that reading. Until the window has filled once after a fresh start the card shows the rounded middle of
 the readings it has, on every reading, with no hold and no dead band, so one odd first reading is not held. At steady
 holds Normal changes about twice a second where the raw number changes about 8 times; it shows 90 % of a clean step
-within 0.7 s and at least 90 % of the peak of a 1 s lean excursion. Off is the raw value digit for digit. The learning, the writes, the LEAN card, the colours, the small target,
-the status texts and the Details readings line read the raw frames (`VeReadoutSmoothingPaneTest`).
+within 0.7 s and at least 90 % of the peak of a 1 s lean excursion. Off is the raw value digit for digit. The learning, the writes, the LEAN card, the small target,
+the waiting texts and the Details readings line read the raw frames (`VeReadoutSmoothingPaneTest`); whether a learning
+card is on target follows the calmed number, with Off too ([tag:ve_card_on_target]).
 
 **Slow live data.** While the tab collects, `VeFrameRate` counts frames a second by their own times over 2 s; below
 15 for 3 s a line of its own says "Live data 9 a second: cells below high load fill slowly."; at 8
@@ -1690,7 +1842,8 @@ the data line says "Collected data kept: the target table changed. Each reading 
 had at that moment."); display units and any other setting clear all
 data with a reason. Reset asks first above 30 s of steady data. Restore starting VE, when Start finished a move or
 trims came back, reads the trims first: the moved trims back mean the VE from before the move; cleared trims, or no
-restart seen, mean the starting VE; anything else writes nothing.
+restart seen, mean the starting VE; anything else writes nothing. After a move that began since the session
+[tag:ve_restore_after_move] applies instead.
 
 **Table.** RPM runs across and high load is on top whatever orientation Tuning uses, so marks, the trail and pulls
 read the same on every bike. A grid follows the cells being fed except for 5 s after a hand scroll or selection;
@@ -1703,7 +1856,12 @@ scroll bars shown before): rows share the height (a JTable row height includes t
 goes to the top rows) between `minRow` and `MAX_ROW_FACTOR` times it, columns share the width equally, and the values'
 font grows to `FONT_SHARE` of the row, up to `MAX_FONT` times the table font, while the widest value ("888.8",
 "+88.8") stays whole between the cell's edges and its digits stay under the mark band; the load axis grows with it as
-far as its column allows. Readable sizes come from the table font and are taken again after `updateUI` (scale or
+far as its column allows. [tag:ve_running_heading] The RPM and load headings of the cell the target box names
+(`VeCellGrid.steadyAim`, so they can trail the ring for a moment) are white bold on the theme's accent
+(`VeCellGrid.runningColour`), in every view and table shown, the joint one too; none without a point or while the engine does not run.
+`VeAutotunePane.showCockpit` sets them with the box (`VeCellGrid.light`), and only a heading that changes is painted
+again. The bold font is made smaller where the widest heading would not fit in it.
+Readable sizes come from the table font and are taken again after `updateUI` (scale or
 theme); data never resizes anything. Every cell keeps an edge (`VeCellMarks.edge`: the widest frame plus a gap) on
 each side and a mark band (`VeCellMarks.band`) above the digits, so no frame or mark ever covers a digit; the digits
 sit at least `MARK_BAND_SHARE` of the row down. The smallest column is the widest value plus both edges; the smallest
@@ -1711,16 +1869,27 @@ row the mark band, the digits and an edge. The corner header names both axes ("k
 so the RPM name costs no row. Scrolled sideways, every column keeps its readable width. `VeTableView.readableWidth`
 includes the vertical scroll bar, and `VeAutotunePane.Body` lets the cockpit column narrow from `VeCockpit.WIDTH`
 (340) to `NARROWEST` (280 at 100 %) for it (`VeCockpit.setRoom`), so a 24-column table and the column fit at 1280x720
-and 1366x768 at 100 %; `TYPICAL_TABLE_WIDTH` is that table's width before the pane has tables. Marks
+and 1366x768 at 100 % (on a larger pane both widths grow, [tag:ve_grown_column]); `TYPICAL_TABLE_WIDTH` is that table's width before the pane has tables. Marks
 (`VeCellMarks`) are sized from the room the value leaves (`Ink`) and clipped to the cell. Done is a filled badge in
 the top right corner in `Console.VeAutotune.done` with a tick in the colour that reads on it and a slanted edge in the
 cell's text colour kept inside the badge (so the badge stands off every cell colour of every view, also where the done
 colour alone would not), plus a 2 px frame in the badge colour; the other statuses keep their ink shapes in the top
-left corner, so done and a limit never share a corner. A cell changed since Start keeps a thin dotted text-colour
-frame ("Changed" in the legend, with its count), except in the Change % view, where the colour says it; a fresh write
-a solid 2 px one that fades. Both go over the done frame, so a done cell still shows that it changed (the dots on the
-done frame) or was just written (the solid frame fading back to the done colour). A cell with no value in the view
-(the Data view without data) shows no frame. The Change % view has a key on the legend row: "Less fuel", orange
+left corner, so done and a limit never share a corner. [tag:ve_one_mark] Of the marks of what happened to it a cell
+shows one, the first that fits: just written (a solid 2 px frame in the text colour that fades; the done frame and tick
+wait for its end), done, changed since Start (a thin dotted text-colour frame, except in the Change % view, where the
+colour says it), touched before (the hollow corner of [tag:ve_cell_marks]). Limit shapes, padlocks and fill circles are
+not among them and stay. "Changed" stands for the done cells that changed too, as the legend's tooltip says; the
+Change % view shows them.
+The legend starts at the left and carries a number only where no other place on the screen has it: Cannot be tuned now,
+Touched, Limited, Session limit, Held and Locked. Done, Still off, Ride more and No data yet are counted beside the
+table ([tag:ve_cell_need]) and Changed on the Rear and Front buttons ([tag:ve_changed_count]), so "Changed" has its
+number only in a tune without those buttons. "Just written" is last and its room is always reckoned with, so it comes and
+goes without moving another label. Each label (`VeTableView.LegendLabel`) is a little wider than its text measures,
+because a scaled Graphics can draw it wider and the last digit would be cut. A cell with no value in the view (the Data
+view without data, the AFR error view without a number) shows no frame. In the AFR error and To do views a cell the tab
+changed shows its frame all the same, solid after the write and then dotted, also with no number and no data at all (an
+edit next to it clears its readings): that the tab wrote it stays true. Its accessible name says "Changed" there too.
+The Change % view has a key on the legend row: "Less fuel", orange
 through grey to blue, "more fuel". The ring is an ellipse that rings the value, the fed-cell outline is dashed and at
 least 2 px, and both are the table's strongest lines, grown with the scale and the font, drawn over every mark and
 frame. Each fed cell then paints itself again inside its value's band (`VeCellGrid.valueBox`: from the digits' top to
@@ -1741,14 +1910,34 @@ needs more fuel; orange and - for rich) at the same strength, and a cell inside 
 (`VeCellGrid.colour` with `inBand`). The tooltip's measured number adds the difference at the cell's target
 (`VeTableCells.errorText`: "+3.1 % (+0.45 AFR)", in lambda "+2.0 % (+0.020 λ)"); the target is the target table at
 the cell's breakpoints (`VeAutotune.targetAt`, only when its load axis has this table's unit), else the target under
-the engine.
+the engine. The tooltip of every VE table is made in `VeCellGrid.hoverText`: one with a line longer than 520 px at 100 %
+(`VeCellTarget.unit`) wraps at that width, because its sentences can be longer than a laptop's screen is wide, and a
+shorter one is only as wide as its longest line. It escapes the text, where "<-0.300 λ" would else be taken for a tag.
+In Swing's HTML a width without a unit is in pixels and a "px" is 1.3 of them. The view's other hover texts (legend,
+Lock, views, cylinders) go through `VeTableView.setTip`, which wraps one of more than 120 characters and gives a screen
+reader the words without the markup. `VeHoverTextTest`.
 
 [tag:ve_cell_need] The To do view (`VeTableCells.View.TODO`, last of the five) shows what each cell still needs, one look
 per cell (`VeCellNeed`): Done (green, with the done mark), Still off (the AFR error view's number and colour, when that
 number is outside the band that holds for it), Ride more (a light fill: data, but no number outside the band), No data
-yet (blank) and Cannot be tuned now (hatched: locked, a table that cannot be learned or that the live session does not
-write, at its session limit while live with no step left, or in the lugging corner with no data). Every look has a sign
-that is no colour. The caller passes the proposal it has to `VeCellNeed.of`: asking for another one can move the done
+yet (blank: little or no data) and
+Cannot be tuned now (hatched: locked, a table that cannot be learned or that the live session does not
+write, at its session limit while live with no step left, or in the lugging corner with no data). In a cylinder's own
+table every look has a sign that is no colour. A cell with data and no number outside its band is listed as Ride more only for a reason: it has
+`VeCellNeed.LISTED_PERCENT` (25 %) of the data its change needs, as the cell box shows it, the tab changed it (since
+Start, or it holds a touched mark), or it lies in a row of `VeAutotune.guardedRows`, the high load of the done rule;
+else the ride only brushed it and it is No data yet, without a fill circle in any view, while the cell box still says
+"Collecting · data 12 %". A cell once listed for its data stays so until that data is gone or starts again
+(`Table.enough`): what it needs follows its estimate, so at the edge the same data would list it and drop it by turns.
+Up to the listed share the cell box's line says "Collecting · data 22 %" for a cell inside its band too
+(`VeCockpit.progress`), so the line and the look agree. The counts beside the table ask `VeTableCells.need`, which has
+that memory.
+These looks are the one source of every count on the screen, under the same names: `VeAutotunePane.lookCounts` for the
+line under the cell box and the session line, `VeSessionResult` for the result card, `VeTableCells.count` for the legend.
+`VeCellNeed.COUNTED` is their order: Done, Still off, Ride more, No data yet. `VeAutotunePane.cellCounts` counts by the
+proposals alone, those the cell box shows ([tag:ve_after_stop]); only tests read it, the recorded pane runs among them,
+so what it counts stays. "Collecting" is a cell's status in the box, not the name of a count.
+The caller passes the proposal it has to `VeCellNeed.of`: asking for another one can move the done
 hold ([tag:ve_done_hold]), and a failure in it gives "no data yet", so it can stop no Start, write, Stop or burn. The
 table's looks are taken with the other values in `VeTableCells.compute`, at most every 200 ms and at once when a table's
 stop message comes or goes. Done is the status "within the band", the same cells as the done mark and the count under
@@ -1757,8 +1946,41 @@ whatever it reads, so it is hatched with its padlock. The tooltip of a cell whos
 only that and the cell's place, because the cell's own sentence announces an update that never comes; the cell target box
 shows what it shows in the AFR error view.
 The "To do" button takes no part in the arrangement: `VeTableView.choicesWidth` leaves it out, so it takes Both, a
-cylinder or the column from no window, and the caption gives way for it (`ChoicesLayout`), ending in "...". The view's
-legend labels are not counted in the widest legend, because they stand where the Change % view has its key.
+cylinder or the column from no window, and the caption gives way for it (`ChoicesLayout`), ending in "...". The widest
+legend (`Bar.widestLegend`) takes this view's labels or the Change % view's key with Done, whichever is wider, because
+they never show together.
+
+[tag:ve_joint_table] In the To do view one table stands for both cylinders where Both is chosen and two whole tables do
+not fit (`VeTableView.joint`, a `VeCellGrid` made by `VeCellGrid.joint`), so Both is always available there for two
+tables whose cells are alike: the same breakpoints and units, RPM and load channel (`VeAutotune.Grid.sameCells`), and
+names that start with two letters. An INI can show the load through an expression channel for one table and plain for
+the other; `VeMapChannels.shownChannel` finds the ECU's channel behind it, so those are alike. In the other views, and
+for tables that are not alike, Both is off where two tables do not fit. The saved choice stays "both" throughout.
+`VeTableView.arrange` decides from the room, the choice and the view alone. The cockpit's column is as wide for two cell
+boxes as for one (`VeCockpit.columnWidth`), because a column that two boxes widen can take the room of the second table,
+and the pane then goes from one arrangement to the other at every layout.
+`VeJointNeed` is the one rule for what a joint cell says, without Swing: paint, counts, legend, hover text, accessible
+name and cell box ask it. Both done is the done look; without data in either it is blank; hatched where one is done and
+the other cannot be tuned now, or neither can; else bold letters, "R", "F" or "R F" by the first letters of the names,
+for each cylinder that is Still off or Ride more, or has no data while the other cylinder has some there. The colour is
+that of Still off, by the error of the cylinder further off, else of Ride more. A joint cell has no number, circle,
+padlock or other frame, so Still off and Ride more differ by colour alone: an error below 3 % takes the colour of 3 %
+there (`VeCellGrid.JOINT_STILL_OFF_LEAST`), because the blue of a smaller one is hardly told from Ride more, least by a
+colour-blind eye. The accessible name says the look after the names, "Rear needs work, still off", and the hover text each
+cylinder's sentence.
+The joint table is display only and none of the tune's tables: its index is -1 and it is never in `VeTableView.grids` or
+`shownGrids`, so nothing that goes by tables (locks, touched marks, the Rear and Front counts, the session line) meets
+it. Lock, Unlock, L and Clear touched marks are off with it and their tooltips say to choose a cylinder. The legend and
+the line under the cell box count each of its cells once, and the session line each cylinder's own cells. The cell box
+shows one cylinder's cell (`VeTableView.boxGrids`, `VeJointNeed.box`): the first that needs work, else the first; in the
+same cell it changes over only when the one it shows needs no work (done, or it cannot be tuned now) and the other does.
+A done one's box stays `VeTableView.BOX_STAYS_SECONDS` (2 s) longer and asks to hold for the other: with noisy readings
+both can be done and not done by turns, several times a second. A cylinder with a reason to learn nothing whatever is
+held (`VeBothCells.Cylinders.lasting`, a dead wideband for one) keeps its letter, but the box passes it over: the other
+one's box says "Rear done - move on" with "Front: wideband not ready" ([tag:ve_both_done]). Where both have such a reason
+and one needs work, it shows the one that does not. "Show" on the result card outlines the cells on
+either cylinder's list. It is painted only where a cell reads differently, and is brought up to date when it comes back.
+`VeJointNeedTest` covers the rule, `VeJointTableTest` the table, `VeJointTablePaneTest` the pane.
 
 [tag:ve_cell_marks] Done is this session's own judgement: a cell whose data, collected in this console run, reads
 inside the leave-alone band (`VeCellProposal.Status.WITHIN_DEADBAND`). It is never stored. Stop and Start keep the
@@ -1781,12 +2003,16 @@ checks every cell's VE against its mark. The set changes only when a mark is add
 then: at most every `VeCellMemory.SAVE_MILLIS` (15 s) while a session runs, and at once on Stop, Clear touched marks,
 an ECU change, closing the tab or the console, and when live tuning ends by itself (Undo, a write not taken), there
 and again at the next refresh, once the tables are read again. Clear touched marks (the selected cells) and Clear all
-touched marks… (every cell of the tables shown, after a question that names the count of touched cells; with none
-touched, no question) in the tables' context menu clear touched marks only; Done is not theirs to clear. The marks are display only: nothing that learns, decides, limits or writes reads
+touched marks… (every cell of the tables shown, after a question that names the count of touched cells and says that
+those without a corner count too; with none touched, no question) in the tables' context menu clear touched marks only,
+also of cells that show no corner; the done marks and the dotted frames are not theirs to clear.
+The marks are display only: nothing that learns, decides, limits or writes reads
 them, and `VeCellMarksPaneTest.theMarksChangeNoWrite` checks the same writes with marks stored and with none. Touched
-is a hollow triangle in the done badge's corner, its outline in the cell's text colour (`VeCellMarks.paintTouched`);
-a cell that is both shows the done badge, and the legend counts every touched cell beside Done, as its tooltip says
-(`VeTableView.TOUCHED_TIP`). A touched cell's
+is a hollow triangle in the done badge's corner, its outline in the cell's text colour (`VeCellMarks.paintTouched`),
+only on a cell that is not done and did not change since Start ([tag:ve_one_mark], `VeTableCells.Table.corner`;
+`Mark.TOUCHED` itself stays on every touched cell): after the next Start the changes of
+the session before show it. The legend counts the corners shown (`VeTableView.TOUCHED_TIP`), the menu every mark kept
+(`VeTableCells.countRemembered`). A touched cell's
 tooltip sentence ends with "The tool changed this cell on 21 Dec 08:47." (`VeTableCells.changedText`); the cell box
 shows that sentence only when its line would otherwise be empty, so never for a done cell.
 
@@ -1796,22 +2022,25 @@ say: below `VeAutotune.MIN_WEIGHT`, or a whole change below the smallest written
 nothing of a change when it reads inside its band, while a leaner write waits for the trims, or where the live
 session takes no more fuel out of the table (`Source.takesNoFuelOut`, from `VeLiveSession.removalStop`) and the cell
 wants less (`VeTableCells.removalRefused`, the one answer for the line, the status "No fuel taken out - move on", the
-tooltip sentence, the fill mark and the cockpit's Changing count). A just written cell whose kept data reads right
+tooltip sentence and the fill mark). A just written cell whose kept data reads right
 (`checking`) is Checking only while its readings since the change are too few to judge (`VeAutotune.measuredAgain`);
 once they reach `MIN_WEIGHT` it is Inside when they read inside the band that holds there, else Measured
-([tag:ve_done_measured]). Collecting, Building and Measured cells without a status shape carry the fill mark in the
+([tag:ve_done_measured]). Collecting, Building and Measured cells without a status shape, save those the To do view
+lists as No data yet ([tag:ve_cell_need]), carry the fill mark in the
 top left corner in every view: an outline circle in the cell's text colour, empty below a quarter of the data
 (`Table.builds`), that fills clockwise from twelve o'clock with the cell's weight against `VeAutotune.fullWeight` of
 its need; in a live session by the proposal that decides when it is due (`Source.dueShare`, `VeLiveSession.dueShare`:
 the clean proposal of a lean addition, in a written warning-row cell the larger of its two additions), so the mark is
 full and the line says "data 100 %" whenever the change is due by its weight. The operating point's ring, trail and
 fed-cell outline never cover a fed cell's mark: the grid paints the mark square again over them
-(`VeCellGrid.paintMarkOnTop`). `VeTableCells.fill` rounds the share down to quarters
-(`FILL_STEPS`, so the mark stays readable at the 6 to 9 px of a 24 x 16 table and repaints only when it moves) and is
-full only once the weight reaches the full weight, when the change is due; only the table's normal recompute (at most
-every `RECOMPUTE_MILLIS`) takes it, and a cell repaints when only its fill or its band changes. The detail line
-(`VeCockpit.detail`) says "Wants +2.0 % · data 40 %" for a building cell: the whole need after the step limits
-(`VeTableCells.wants`, what a write at full data makes; a limited cell whose limit binds keeps its offered step), never
+(`VeCellGrid.paintMarkOnTop`); a cell with no shape and no circle there, such as a done one, has no such square
+(`VeCellMarks.hasShape`), so its outline runs through that corner. `VeTableCells.fill` rounds the share down to
+quarters (`FILL_STEPS`, so the mark stays readable at the 6 to 9 px of a 24 x 16 table and repaints only when it
+moves) and is full only once the weight reaches the full weight, when the change is due; only the table's normal
+recompute (at most every `RECOMPUTE_MILLIS`) takes it, and a cell repaints when only its fill or its band changes. The
+detail line (`VeCockpit.detail`) says "Wants +2.0 % · data 40 %" for a building cell: the whole need after the step
+limits (`VeTableCells.wants`, what a write at full data makes; a limited cell whose limit binds keeps its offered step),
+never
 below the smallest written step, and the share of its data rounded down (`VeTableCells.dataPercent`, 100 only once the
 change is due). The other states say "Collecting · data 30 %" (no number for the change), "Inside the band · no
 change", "Changed · checking", "Measured -3.0 % · more data first" and "No more fuel taken out"; the status under it
@@ -1821,10 +2050,19 @@ holds still on the cell or no reading has reached it and the cells next to it fo
 keeps it waiting (`VeDueRemovalWaitsTest`). A done cell's line says what Done judges, the cell's own error and the band
 that holds for it, "Average 4.4 % rich · band ± 5 %" ("Average on target" below 0.05 %; at high load a lean cell's band
 is ± 0.5 %), since the live reading beside it can be further off, except while the other cylinder's line takes the row
-([tag:ve_both_done]). A cell waiting for the trims, a held one and a
+([tag:ve_both_done]); it ends with the ECU's trim there, "ECU trim +8 %", live and after Stop ([tag:ve_after_stop]).
+A cell waiting for the trims, a held one and a
 limited one that changes nothing say nothing there, their status says it. In the AFR error view the AFR difference follows in brackets, "Wants
-+2.0 % · data 40 % · (+0.29 AFR)": the per cent is already the value in the box, and a narrow box leaves the bracket
-out first, then the leading "Wants ", "Collecting · " or "Average ", and shows the data share alone last (`VeCellTarget.fitted`).
++2.0 % · data 40 % · (+0.29 AFR)": the per cent is already the value in the box, and a narrow box leaves the ECU's trim
+at the end out first, then the bracket, then the leading "Wants ", "Collecting · " or "Average ", and shows the data
+share alone last (`VeCellTarget.fitted`); a locked cell's line has its own order ([tag:ve_locked_fit]).
+[tag:ve_line_font] The line is bold where it fits, else plain at 0.8 times the size. That, and what a narrow box leaves
+out, goes by the widest text the line becomes while only its numbers change (`VeCellTarget.Widest`: every digit the
+font's widest, "on target" as a number, "rich" as "lean", the bracket with a plus sign, a locked cell's "this VE fits"
+as "VE 00.0 would fit"), never by the number of the moment, so a held cell's wandering average changes neither. Three
+things still can where the line only just fits: a digit more ("9.9" to "10.1", "data 99 %" to "data 100 %"), other words
+(from less to more fuel they pass through "Inside the band"), and in a high-load row the band, which is ± 0.5 % on the
+lean side only. `VeLineFontTest`.
 Where no target table gives a target at the cell the bracket takes the target the engine runs at. The compact box
 leaves out the offsets line, never the detail line. The box reserves the detail line in every state, so it never
 changes height while cells change; a blank AFR error shows "-" in the box, never "0", and a cell with no change is
@@ -1838,6 +2076,85 @@ tooltip sentence says it in full with its advice (`VeTableCells.sessionLimitAdvi
 pressure, or the wideband itself"; where it reads rich or has no reading outside its band, to check the engine and the wideband, since those causes read lean, never rich. After Stop nothing says "next", "soon", "due" or "next update": the
 status says "Start would change it", the sentence "a new Start adds 7.4 %", the tooltip "after Start"
 ([tag:ve_after_stop]); the tooltip names no change where the status names none (a refused removal, unread trims).
+
+[tag:ve_after_stop] From Stop until a preview starts a cell is judged as live tuning judges it and as the next Start
+does (`VeLiveSession.stoppedProposal`), in one place for every view, count, list and text: `VeAutotunePane.Preview.proposal`
+asks for it while `sessionIndex` finds the stopped session. The ECU's learned trims stay in the ECU, so they do not divide
+what the cell needs; they hold a leaner VE by the trim floor ([tag:ve_trim_floor]), counted on the trims the tab read
+last. The operator's limits count as they are set, and there is no session limit, because the next Start begins a new
+one. Restore starting VE and a hand edit empty cells and keep this judgement; Reset data, Apply, a move of the trims and
+another tune read the tables again, which ends it. With Preview only the same data shows Apply's plan
+(`VeAutotune.shownProposal`), which moves the trims into the VE: where the ECU has trims, the counts change at that press.
+The wideband reads the fuel with the trims on top, in a kept session too: the firmware's suspend stops closed loop and
+the learning of trims, and `LongTermFuelTrim::getTrims` applies them all the same. Done judges the VE alone, so over a
+done cell the card may say "7 % rich, learning", and after Stop the cell need not read on target. Where the ECU has a
+trim of 0.5 % or more there, a done cell's line ends with "ECU trim +8 %", its sentence says "reads within ± 2 % AFR
+error of its target without the ECU's trim" and its numbers say "ECU trim +8.0 % stays", where a preview says "learned
+trim +8.0 % moves into the VE" (`VeTableCells.trimOnTop`). While live only done cells name it, after Stop the numbers of
+every cell; a locked cell's own line names its trim. Nothing is named where the ECU counts no trims, where none was
+read, or on another load ([tag:ve_trim_other_load]).
+The trim named, and after Stop the one that holds a cell, is of the tab's newest good read (`Source.lastTrim`, the same
+trims as `stoppedProposal` takes): the read for the locked cells' lines where that is the newest
+(`VeAutotunePane.newerTrims`, [tag:ve_locked_fit]), else the tab's own; on another load a cell is held by the trim the
+ECU applied to its readings. While the tab reads its own again, and where that read fails, the ones from before stay
+(`VeLiveSession.lastTrims`, `VeAutotunePane.keepTrimsAfterStop`), so neither the name nor the hold comes and goes with a
+read. Trims that a move, or the check of an owed one, cleared or may have cleared do not stay
+(`VeAutotunePane.trimsWereCleared`): until the next good read no cell names one or is held by one, a locked cell's line
+is "ECU trim not known", and Restore starting VE takes them as not known ([tag:ve_restore_after_move]). No read is made
+for the name alone, so without a locked cell an ECU that learns on with the engine running may have another trim by
+then, until the tab reads its own again: once the engine stops, or after a reconnect.
+`VeTrimsAfterStopTest`, `VeTrimsAfterStopPaneTest`, `VeTrimNamedLivePaneTest`, the last two on the engine of
+`VeTrimRide`; `VeRestoreAfterMoveTextsTest` for a move and Restore after the session.
+
+[tag:ve_locked_fit] A locked cell with readings enough for an AFR error number says which VE to type in by hand
+(`VeTableCells.lockedText`), in the box and at the end of the hover text: "Reads 10.7 % rich · VE 64.6 would fit",
+"Reads on target · this VE fits" where that is the VE the cell holds, with "· ECU trim -10 %" at the end where the ECU
+has a trim of 0.5 % or more there. Where the tune has closed loop on (`Source.closedLoopOn`) the wideband reads what
+the correction leaves of the error, so the line says "10.7 % rich without closed loop · VE 64.6 would fit" and "On
+target without closed loop · this VE fits". Before Start the VE view shows the VE after Apply, with the trims moved into
+it (72.7 for a cell of 80.8 at -10 %), so wherever that differs from the VE the cell holds the line names the held one:
+"VE 80.8 fits", "VE 55.0 would fit, now 50.0". Typing a VE in Tuning clears no trim, so the line counts on the trims
+staying as they are, before Start, live and after Stop alike (`VeAutotune.lockedFit`): with F the measured need (the
+true VE over the one in the table) and T the trim in the cell (`Source.ecuTrim`), the cell reads F / (1 + T) - 1 off
+while closed loop corrects nothing, and the VE that fits is the cell's VE x F / (1 + T), on the grid and inside the
+bounds. It never leans a cell that reads on target, and a closed loop has nothing left to learn there. A VE with the
+trim counted in would run off by the trim: at -10 % a cell on target would run 10 % lean. Live and after Stop the AFR
+error view's own number is the VE's alone (F - 1, [tag:ve_done_measured]) and so differs by the trim, which is why the
+line names it and carries no AFR bracket in any view. A narrow box (`VeCellTarget.fitted`) leaves out "Reads " first, then "without closed
+loop", then the trim, then the reading, never the VE nor the held one after it.
+Where a trim is or may be in the ECU and the tab does not know it (`VeAutotunePane.trimNow`: the read failed or is due,
+the ECU does not say which trim it applies to a reading, or it may have learned on for `LEARNED_ON_SECONDS` since the
+last read), the line is "ECU trim not known": neither the reading nor the VE follows then. Where the VE runs on another
+load than the trims ([tag:ve_trim_other_load]) no read would tell, and the line is "No VE to type: the trims use another
+load". Live tuning reads the trims every `LIVE_TRIM_SECONDS` while the ECU learns (`readsTrimsLive`). In every other
+state what counts is how long the engine ran since the read while the ECU may have learned (`engineRan`; a gap between
+two frames longer than `LEARNED_ON_SECONDS` counts as run), and `readLockedTrims` reads the trims every
+`LIVE_TRIM_SECONDS` of it. A hidden tab takes no frames: the time since the newest one counts by the same rule as soon
+as the tab shows again, before its first look, and none of it where the engine stood at the count before and no live
+poll showed it running since (`VeEngineWatch.takeRan`): a look at another tab with the engine off keeps the VE to type
+in. Outside a session that is all the engine's run, whether or not the tab collects or a firmware suspend is set
+(`tuneLearnsTrims`, not `trimsLearn`). In a session that keeps the ECU's suspend armed only the run past
+`VeKeepArmed.tookAt` + `SUSPEND_SECONDS` counts: the setting alone proves no suspend, since Manual write mode, a pause
+or a lost write lets it run out. So a session whose writes arrive reads no trims for this, and one paused in Manual
+does. While the ECU does not hold the working tune yet (an edit not written) no live data comes, and the clock counts
+instead (`countUnseenRun`), unless `engineWatch` shows the engine stopped; the trims are read then in Manual write mode
+only, as otherwise the edit is about to use the link. That read serves the line, the number kept through an edit and
+what the session's other cells show ([tag:ve_after_stop]), nothing else: it stays beside the pane's own `trims`
+(`lockedTrims`), as what live tuning writes, the preview's proposals, Apply, Move trims and the check of an owed move go
+by reads with rules of their own. It does not run without a locked cell, on a hidden or closed tab, without a
+connection, or while Apply, a move, a check, a clear, a Restore, a burn or a write uses the link, and one on the link
+stops between its pieces once Tuning has an edit to send (`GAVE_WAY`). The hover text of a locked
+cell whose large negative trim Apply clears without moving it ([tag:ve_trim_left_out]) starts with "Locked." and says to
+unlock the cell before live tuning. In the rows where lean readings are warned of, the data that ask for more fuel
+count, under the conditions a write has: the readings learned although flagged ([tag:ve_reversion_adds_fuel]) and what a
+written cell kept ([tag:ve_kept_data_never_holds_fuel]), so the line never says "on target" where the unlocked cell
+would get fuel for them. No VE is named at a reading's edge ([tag:ve_range_edge]), nor where a cell that does not read
+lean is held for exhaust reversion, nor where flagged fuel next to it explains a rich reading.
+A hand edit clears the readings of the cells around it, so `VeAutotunePane.keepLockedFits` first keeps the number of
+every locked cell in its `VeAutotune`: "VE 64.6 would fit · measured before the edit" until the cell has a number again.
+It is kept with the trim of that moment and shown for the trim the ECU has now. It goes with the lock, with Reset data,
+with a tune loaded in Tuning, and with every rebuild of the tables (another ECU, an axis). It is not stored, and nothing
+learns, writes or counts from it. The other cylinder's line ([tag:ve_both_done]) says "Locked".
 With the engine not running the box shows no cell and no distances, and the cards say why at once, past the 0.5 s
 filter ([tag:ve_engine_stopped]): at fresh RPM 0 the box says "Engine stopped" and the cards "waiting: engine
 stopped"; above 0 and below `VeSampleGates.MIN_RPM` (cranking, an idle that dips) "RPM below 600" and "waiting: RPM
@@ -1850,16 +2167,42 @@ paused preview. A waiting reason shows only after 0.5 s, so the status does not 
 acceleration enrichment show at once (`VeStatus.Line.atOnce`), since their readings are set aside from the first
 frame. A waiting text, once shown, stays at least 1 s (`VeStatus.SHOWN_SECONDS`), also over "learning", so the card
 may still say "waiting" up to 1 s after learning began again; a problem, what the operator must do, "stopped" and every
-at-once line pass at once. Every state change
+at-once line pass at once.
+[tag:ve_card_on_target] A learning card is green, with a tick and "on target, learning", only while its cylinder is on
+target; else it is plain, with an empty ring, in the normal text colour, and says how far off it is, "7 % rich, learning"
+(`Level.OFF_TARGET`, spoken "Not on target yet"). On target means what Done means: inside `VeAutotune.doneWithin` for the
+row nearest to the load now (`doneWithinAt`), so at high load lean counts from 0.5 %. `VeStatus.OnTarget` decides. A
+reading is inside the band only when both the calmed reading against the target the learning aims at in this frame,
+neither rounded (`VeAutotunePane.exactlyOff`), and the two numbers the card prints (`VeStatusStrip.Reading.off`) are: a
+last digit of 0.1 AFR or 0.01 λ is worth more than 0.5 %, and the target the card prints shows a temperature correction
+from 0.5 % on only and then follows it in steps of 0.25 % ([tag:ve_effective_target]). The per cent comes from the
+printed pair, so it always agrees with it; where the two print the same and the reading is off all the same, the card is
+plain and says only "learning". With the read-out smoothing Off the card prints every reading, and colour and per cent
+come from the reading calmed as in Normal
+(`Preview.calm`), so for a moment they can differ from the two numbers printed. The times run on the readings' clock:
+green after 2 s inside without a break; plain once the reading was outside for 2 s more than it was inside, or by more
+than a point beyond the band for 1 s more than not, so a reading that is off most of the time does not stay green
+because it dips inside now and then; and never green on trust after a wait. The per cent (whole from 1 % up, one decimal
+below) changes at most once a second and can trail a number on the move by that second. Icon, colour, sentence, spoken
+words and Details take the one line, so they change together. Only a learning line changes: LEAN, far off, waiting and
+stopped pass as they are, at the same frame as without the rule. `VeOnTargetCardTest` swings readings about the band's
+edge and counts the changes.
+Every state change
 refreshes the session line at once; counts in it change at most once a second, while the cockpit's counts follow
-the box at once. "Not burned yet" is said once, on the line of its own above the live and session lines ([tag:ve_burn]). Live tuning's line sits above the session line. While it writes it says "Live tuning: 21 cells
-changed.", the cells of both tables whose VE differs from Start ([tag:ve_changed_count]), and Details how many times it
-wrote; the session line says "Rear: 11 changed, 9 done; Front: 10 changed, 7 done."; after Stop it gives the
-result first, "Stopped. This session: Rear: 21 cells changed, largest -24.3 %; ...", rebuilt from what the tables
+the box at once. "Not burned yet" is said once, on the line of its own above the live and session lines ([tag:ve_burn]). Each number shows once.
+The session line gives the counts of a cylinder only where the cockpit does not: with one table shown the other
+cylinder's, "Front: 40 done, 0 still off, 28 ride more.", with both shown one part for each, because the cockpit then has
+their sum, which the parts can trail for up to that second, or with the joint table each cell once ([tag:ve_joint_table]);
+a tune with one table has none (`VeAutotunePane.cellsText`). Before Apply it also says how many cells would
+change. Below the table (`showSessionArea`) this line stands first while live tuning runs, so that a message that comes or
+goes under it moves none of its numbers, and live tuning's own state second. While it writes, also with a write
+on its way to the ECU (`State.UPLOADING`), that state says nothing there: `liveState` keeps "Live tuning: 21 cells changed.", the cells of both tables whose VE differs from Start
+([tag:ve_changed_count]), for Details and the recorded runs, and the Rear and Front buttons show the number; Details has
+how many times it wrote. After Stop the
+result comes first, "Stopped. This session: Rear: 21 cells changed, largest -24.3 %; ...", rebuilt from what the tables
 hold, so a write that was on its way at Stop counts once the ECU took it, and the session line follows with "Now:"
-and the cells' state in the box's words (want a change, done, checking, collecting): done exactly where the table
-marks the cell Done, so the line and the legend agree, and a just-changed cell being checked counts under checking
-also where its readings since read inside the band. Where live tuning ends by itself because Undo brought the
+and the same counts, no data yet with them, once the result card is closed: the card has them while it shows. A
+just-changed cell counts under Ride more until its own readings settle it. Where live tuning ends by itself because Undo brought the
 starting VE back, its line is rebuilt the same way once the tables are read again: "Live tuning stopped: Undo
 brought the starting VE back. Rear: no cell changed; Front: no cell changed. Nothing was changed." That last sentence never stands beside a count of changed cells. Where
 the tune changed outside live tuning, the end counts what the session changed and compares it with the VE the tune
@@ -1879,8 +2222,8 @@ marks and Clear all touched marks… say how many touched marks they cleared ("T
 raw INI names stay in Details); it goes at the next Start or Reset data. The message areas glue a number to its unit and "after Stop" with no-break spaces when
 they wrap ([tag:ve_no_break]). The load read-out keeps one decimal in kPa and two in psi. The Rear and Front buttons
 carry this session's changed count ("Rear · 21", the name alone at 0) and turn bold while their table's cells show
-the just-written frame. Both is disabled, not only faint, where the two tables do not fit readably; its tooltip says
-the sizes.
+the just-written frame. Both is disabled, not only faint, where the two tables do not fit readably, except in the To do
+view ([tag:ve_joint_table]); its tooltip says the sizes.
 Settings open by themselves when an invalid limit blocks Start; open Settings hide the intro card, and filters and
 limits sit side by side when both fit whole. A tune or INI the tab cannot read gives one plain
 sentence (`VeAutotunePane.UNREADABLE`), its exception goes to the console's log. Raw channel names, INI options and per-reason times appear only in the
@@ -1889,14 +2232,15 @@ Details window and tooltips; `VeAutotuneScreenTest` checks the main screen for c
 **Burn.** [tag:ve_burn] The tab burns through Tuning's own "Burn to ECU" (`UIContext.burnTune`,
 `TuningPane.burnToEcu`, `TuningToolbarWidget.burnForTab`), so a Burn takes every unburned change of the tune, not
 only the VE. The operator's Stop always burns, without asking, also after a session that changed no cell: once the last
-live write is through, also where the ECU never took it. In Manual write mode it does not wait for a write that is held
+live write is through, also where the ECU never took it, and after the save that a trim clear owes, for which it waits at
+most 3 s ([tag:ve_trim_clear_save_owed]). In Manual write mode it does not wait for a write that is held
 back: the Burn sends the working tune to the RAM first, that write and any other unsent edit included. Restore starting
 VE with no session live always burns once the ECU took its write; in Manual write mode both wait for Auto. An edit, Undo
-or a loaded tune that changes the VE while a Burn is still owed drops that Burn (`VeAutotunePane.burnWhenTaken`): none
-of them ever sends one. The tab's "Burn to ECU" button is on whenever the ECU is
-connected, its tune is read and taken in, and no Burn runs (`VeAutotunePane.mayBurn`), live or stopped, and live tuning runs
-on through the link's silence. A link counts as connected from the moment its port opens, while the working tune is
-still the one of the ECU before: until the tab has seen the new ECU's tune and Tuning has taken it in
+or a loaded tune that changes the VE while a Burn is still owed drops that Burn (`VeAutotunePane.burnWhenTaken`, and
+`tuneChanged` in a session started meanwhile): none of them ever sends one. The tab's "Burn to ECU" button is on whenever
+the ECU is connected, its tune is read and taken in, and no Burn runs (`VeAutotunePane.mayBurn`), live or stopped, and
+live tuning runs on through the link's silence. A link counts as connected from the moment its port opens, while the
+working tune is still the one of the ECU before: until the tab has seen the new ECU's tune and Tuning has taken it in
 (`VeAutotunePane.tuneUnread`), the button and Restore are off, and an owed Burn waits. Tuning alone knows the second:
 `TuningPane.tuneLink` is the link its working tune was read from or written to, set wherever a tune comes to belong to
 a link and never to "the link connected now"; `TuningPane.holdsConnectedTune` compares it with the connected link, and
@@ -1966,8 +2310,12 @@ widths). In the two fonts the tests meet on Windows, Segoe UI and Java's own Ari
 says by the product's measure of the font where it may ask for less, and runs a check in the console's own look. Whether
 a font is wide is a property of the font alone (`VeStatusStrip.widthInSizes`: one size, no hinting): hinted widths jump
 with the console's scale and the Graphics, so a decision by pixels changes sides.
-[tag:ve_sentence_lines] `VeStatusStrip.fitLines` keeps as many sentence lines as the longest problem needs in a font wider than the console's on Windows, from the arrangement's width, so nothing moves when a problem comes; a pane
-narrower than `VeCockpit.STRIP_WHOLE_FROM` keeps the usual lines, because the table needs the height.
+[tag:ve_sentence_lines] `VeStatusStrip.fitLines` keeps as many sentence lines as the longest problem and the longest
+sentence of a preview while it learns need in a font wider than the console's on Windows, from the arrangement's width,
+so nothing moves when a problem comes; a pane narrower than `VeCockpit.STRIP_WHOLE_FROM` keeps the usual lines, because
+the table needs the height. In the console's own font two lines hold them all on a 1280 px screen at 100, 125 and
+150 %, and that hangs on a few pixels of the strip: where Windows scales the display, fonts stay 12 px and the strip is
+only about 827 px wide, so any width another part of the strip takes there cuts a warning (`VeAutotuneScreenTest`).
 [tag:ve_wide_font] In such a font the cell box's detail line takes a second line in place of the offsets, and its band
 shrinks further before it is cut. `VeCellGrid.hanging` gives digits that hang below the baseline (Georgia) their room.
 [tag:ve_box_fonts] The cell box paints many times a second and takes its fonts from `VeCellTarget.derived`: a
@@ -1977,23 +2325,49 @@ shrinks further before it is cut. `VeCellGrid.hanging` gives digits that hang be
 `VeStatusStrip` card per cylinder (level icon and colours, the name and a bold sentence at 1.45x the label font in
 every arrangement, wrapped to two kept lines, more in a wide font, and ending with "..." only beyond them, the measured AFR or lambda as the
 largest number of the pane with its target; tooltip, accessible text and Details keep the whole sentence), the
-`VeCellTarget` box of each shown table (both in the Both view) with the cell's short status from
+`VeCellTarget` box of each shown table (both in the Both view, one with the joint table) with the cell's short status from
 `VeCockpit.cellStatus` and one bold detail line between the offsets and the status ([tag:ve_fill_mark] above; the
-compact strip leaves out the offsets), then the done / changing / collecting / no data yet counts of the shown tables, counted with the session line
-(no data yet in an array of its own, `VeAutotunePane.noDataCounts`: the cells of that look, [tag:ve_cell_need]). The
+compact strip leaves out the offsets), then the counts of the shown tables, "Done 35 · Still off 0 · Ride more 34 · No
+data yet 300", summed where both show, each cell once where one table stands for both ([tag:ve_joint_table]), and counted
+with the session line ([tag:ve_cell_need]). The
 line's height comes from a fixed text with the largest counts, never from the numbers shown
-([tag:ve_fixed_status_height]), and the strip's live column is wide enough for it in two lines;
-a line of counts never starts or ends with its separator. A danger card is filled with the level's strong colour
-(`Console.Status.disconnected.foreground`) and written in its light one; an action card keeps its tint with a frame
-and an edge bar. `VeAutotunePane.Body` picks the arrangement: wide (`VeCockpit.wideFor`, 1100 px at 100 %, and only
-when the table keeps every column beside the column, 340 px narrowing to 280 px at 100 %), a column right of the table
-over the full body height, with the messages under the table only; narrow, a flat strip above
-the table with the cards between the live numbers and a compact target; narrow and low (the strip would leave fewer
-than `LOW_ROWS` table rows, as at 1280x720 with 150 %), the cards move to the full width over the table with the
-reading on one line and one kept sentence line (every problem fits it whole there, or on the lines a wide font needs),
-and the live numbers, target and
-counts form a narrow column beside the table. The wide column's live numbers, cards and counts are never cut
-(`[tag:ve_cockpit_column_floor]`): open Settings give way first (`VeSettingsSection.kept`). While live tuning or a
+([tag:ve_fixed_status_height]), and the strip's live column is wide enough for it in three lines,
+which leaves the cards the width their sentences need ([tag:ve_sentence_lines]); a line of counts never starts or ends
+with its separator. A danger card is filled with the level's strong colour (`Console.Status.disconnected.foreground`)
+and written in its light one; an action card keeps its tint with a frame and an edge bar. `VeAutotunePane.Body` picks
+the arrangement: wide (`VeCockpit.wideFor`, 1100 px at 100 %, and only when the table keeps every column beside the
+column, 340 px narrowing to 280 px at 100 %, wider on a larger pane), a column right of the table over the full body
+height, with the messages under the table only; narrow, a flat strip above the table with the cards between the live
+numbers and a compact target; narrow and low (the strip would leave fewer than `LOW_ROWS` table rows, and the choices
+with their caption fit beside the narrow column), the cards at the full width over the table with the reading on one
+line and one kept sentence line (every problem fits it whole there, or on the lines a wide font needs), and the live
+numbers, target and counts in a narrow column beside the table. That column's floor counts the lines the counts take at
+its own width (`VeCockpit.countsHeight`).
+[tag:ve_arrangement_choice] `VeAutotunePane.Body.pick` alone makes the choice, from the pane's size, the font and its
+scale, the tables, and the height of the actions and the Settings' header. No measure in it may come from a laid out
+component: that has the size of the arrangement that shows, so the choice would undo itself at the next layout, and the
+cards would jump while live data comes in. Ask for the measure of the arrangement in question instead
+(`VeStatusStrip.columnHeight`, `stripHeight` and `inlineHeight`, `VeCockpit.columnFloor` and `sideFloor`,
+`VeMessageArea.leastHeight`; `VeTableView.usualChoicesWidth`, whose cylinder buttons count without their counts, and
+`leastChoicesWidth`, whose buttons count with the longest ones). Messages, warnings, the checklist and the result card
+are no part of it either. The actions row is: it can take or lose a line at Start and at Stop, which can move the cards
+once at that click.
+[tag:ve_few_rows] Where the strip leaves fewer than `FEW_ROWS` rows (a 1280x720 screen at 150 %, whether the console or
+Windows scales), the cards go over the table also when the choices do not fit beside the narrow column: the choices then
+lie above both (`VeTableView.bar`), and the checklist and the result card stand under them. The cards stay in the strip
+where the longest problem would take a line more over the table and push it down (`VeStatusStrip.inlineReadsWhole`,
+close to `VeCockpit.STRIP_WHOLE_FROM`). With so few rows the legend has no row of its own (the marks keep their hover
+texts), the choices are lower and the messages keep no free lines; the target box and the counts show only where the
+narrow column has the height for them. The target box at its least height leaves out the detail line
+(`VeCellTarget.LEAST_BOX`). `VeSmallScreenTest` builds the pane in the console's own look at 12, 15 and 18 px, not with
+a larger `Label.font` alone, which scales neither gaps nor rows.
+Over the table, where every problem fits the kept lines, a waiting or learning card holds its height
+(`VeStatusStrip.Row.setLines`): a longer sentence, such as `VeStatus.CHANGING`, ends with "…" there and is whole in the
+hover text, because one line more takes the table's last rows. A sentence at the levels DANGER and ACTION is never cut
+over the table. The two longest of those (`VeAutotunePane.NOT_SENT` and `NOT_WRITTEN`) make the card higher and
+push the table down.
+The wide column's live numbers, cards and counts are never cut (`[tag:ve_cockpit_column_floor]`): open Settings give way
+first (`VeSettingsSection.kept`). While live tuning or a
 preview collects, the floor also keeps a target box (`MIN_TARGET_HEIGHT`, which leaves the cell itself about 60 px at
 100 %; short of its full height it leaves the offsets line out); otherwise only the target box is left out when the
 column is short. Without cylinders (not connected) the cockpit shows one general card and keeps no room for the
@@ -2005,15 +2379,68 @@ values use the normal font in the muted colour. With room to spare the column's 
 sits stacked under a small "target" caption beside the AFR, bold and smaller than it. In the target box the value has its own band (top, or left in a low wide box) so
 the crosshair never crosses a digit, the marker stays whole inside the cell, the value is never larger than the AFR,
 and leaning toward a neighbour reads "TOWARD ..." in the accent colour. Messages sit below the table at full width (two
-kept lines for live tuning's state and the session line, none for the others: they take lines only while they have
-text) and grow without moving the table's top
-edge; each area keeps the most lines it took at its present width, so a line that goes at Stop moves nothing
-([tag:ve_fixed_status_height]). The result card is the one thing that moves the table at Stop, on purpose; OK gives the
+kept lines for live tuning's state and the session line where the table has rows enough ([tag:ve_few_rows]), none for
+the others: they take lines only while they have text) and grow without moving the table's top
+edge; each area keeps the most lines it took at its present width, and the lines of the text to come
+(`VeAutotunePane.comingText`: right after Stop, and when the result card closes), so a line that comes or goes at Stop
+or with the table shown moves nothing ([tag:ve_fixed_status_height]). The result card is the one thing that moves the table at Stop, on purpose; OK gives the
 room back. The checklist card
 sits above the table and never covers the table's choices or the messages: short of room it scrolls inside, with
 "What Start does", "Don't show again" and Hide on its caption row; "How to ride" moves into that row over its sentences
 where it fits there, which saves a line. Under both columns stand the lines to know before Start at the full width, each
 wrapped to at most three lines ([tag:ve_start_at_once]).
+[tag:ve_checklist_fold]: the checklist card is one line once every check has passed for `VeIntroCard.FOLD_SECONDS` (2 s)
+without a break: the tick, "Ready: all 5 checks pass. Press Start live tuning." with the real number of checks, "Show the
+checks" and Hide. At 1366x768 and 100 % all rows of a 16-row table then show in the console's font on Windows; in a wider
+font such as DejaVu Sans the line costs a row or two. A preview has a line of its own that says that it
+writes nothing. A check that fails for `OPEN_SECONDS` (1 s) opens the card, so a reading that comes and goes moves no table;
+a setting that is wrong (`Item.setting`: Manual write mode, closed loop without the suspend setting) opens it at once. The
+card also stays open while Start would refuse for a reason that is no check of the list, because the line says to press
+Start: `VeAutotunePane.liveProblem`, and `moveOwed`, a move of the learned trims that Start has to finish first and
+cannot with the engine running ([tag:ve_trim_move]) or while the ECU still loads its stored trims ([tag:ve_trim_load]).
+What only the trim read of the press itself can show (the read fails, the tune changes meanwhile) Start says then. While
+that read or Apply's is out the card stays as it is, however slow the link: no check has failed. "Show the checks" and
+How it works open it until "Fold the checks", Hide or Start, How it works also after "Don't show again" was ticked. Looks at the
+checks more than a second apart (Settings open, Hide, the tab hidden) count as a break: where the checks fail at the first
+look back the card is open at once, and where they pass a line stays one. The times come from
+`VeAutotunePane.statusClock`, with the frames, so the card has no timer. "What Start does" and "Don't show again" are on the
+open card only. A folded card goes with every Start that got through, and one that How it works opened stays whole, so
+nothing folds or opens while live tuning runs. `VeChecklistFoldTest` covers it.
+[tag:ve_grown_column] On a larger pane the column's width and every word, number and space in it grow together in steps
+of a tenth, up to 1.4 times (`VeCockpit.growFor`): 1.1 from 760 px of pane height, one step more every 60 px, 1.4 from
+940 px, all at 100 %; the column is then 440 px wide instead of 340. A 1366x768 screen, the strip and the cards over the
+table stay as they are. The pane sets the size before each layout, from its own size, the font, the tables' columns and
+whether the Settings are open, never from data, view, cylinder or cards, so nothing changes size by itself while the
+engine runs. While the Settings are open the column has its usual size: its floor grows with it, and they show what that
+would take. A step comes only with its whole width: in less the larger words would run into each other. The table pays
+for none of it (`Body.keepsTables`): the column takes no room that one table needs to show without scrolling sideways,
+nor, where the usual 340 px leave it, the room for both tables side by side, so right after they come to stand so the
+numbers are smaller for about 100 px of pane width. One table above the other hangs on single lines of text in a pane
+just high enough for them: the legend's own line where it does not fit beside the choices, a third line of the session's
+text once cells of both cylinders are at the session limit (`longestSession`), one message. So in a band of pane heights
+(at 100 % some 20 to 50 px, from about 940 to 980 px on) the column grows only as far as the second table stays
+whichever of these lines show (`stackedFrom`: from the fewest lines beside the usual column to the most beside the
+larger one), and where no step leaves it that room the size goes back to the usual one: in Open Sans on a pane 1500 to
+1900 px wide it is 1.4 up to 975 px, the usual size (1.2 for the last 16 px where the pane is widest) from 976 to 1009
+px, and 1.4 again above. Above and below the band none of these lines counts. `VeTableView.oneRowWidths` gives the least
+and the most the legend's row needs, whatever the caption and the counts say; the rare caption about cells edited by
+hand is left out, and so are the rare parts of the session's text (cells held by the ECU's trims or corrections, the
+advice of a half-done trim move). RPM and load stand below their captions where they have no room beside them for a gap
+and five digits, or a gap and a load of three (a wide font, a column narrower than usual). The box's words for where the
+engine is get smaller before they are cut, down to their size in the usual column (`VeCellTarget.least`). The lines a
+text of the column took in one size are forgotten in the next (`VeMessageArea.setTextStyle`), so the usual column is the
+same after a larger one. `VeGrownColumnTest`.
+[tag:ve_label_spare] [tag:ve_drawn_width] On a display at 125 % to 200 % Java draws a text up to a tenth wider than it
+measures at 100 %, where the layout is made: the card's target and name, and RPM and load with their captions and unit,
+have 6 px (at 100 %) of room beside them for it, and `VeMessageArea` draws a wrapped line that would lose its last
+letters that much narrower.
+[tag:ve_space_key] The space bar presses none of Start/Stop, Preview only, Apply, Burn to ECU, Restore starting VE, Reset
+data and Move trims (it is bound to "none" on each), and a click on a button of that row leaves the keyboard where it was
+(`setRequestFocusEnabled(false)`). Both are needed: a button gets the keyboard also through Alt with its letter, when the
+tab opens, when a dialog closes, and when the button or field that had it goes off, so a tap on the space bar could stop
+live tuning, burn, or write. Alt with the letter, Tab, Enter on a focused button and a screen reader's press work. A click
+takes the keyboard from no filter field either, so every button of that row takes a limit still being typed first
+(`takeTypedFilters`). `VeSpaceKeyTest`.
 [tag:ve_start_at_once]: Start opens no window and asks nothing, except about VE tables changed since an owed
 trim move. It tunes every VE table that can be learned; there is no way to choose them.
 `VeLiveWindow.Chooser` is a test seam: the console's own, `EVERY_TABLE`, returns the tables that can be learned, and only
@@ -2035,14 +2462,14 @@ reason.
 [tag:ve_result_card]: the result card (`VeResultCard`, its texts from `VeSessionResult`) stands in the checklist's place
 and waits while that one shows. Only the Stop button's own path opens it (`VeAutotunePane.stopLive`, once the Burn
 is asked for, which goes out after the last write); a session that ends in any other way gives none. Its numbers are the
-To do view's looks (`VeTableCells.Table.need`), counted again at each `refresh()`, and it asks for no proposal. "Look at
+To do view's looks (`VeTableCells.Table.need`), counted again at each `refresh()`, and it asks for no proposal; "Next:" names the looks that still have cells. "Look at
 these first" comes from the cells `VeLiveSession.summary()` counted at the session limit at Stop (`limitCells()`) and
 stays the same until the card closes.
 OK, a Start that got through or that waits for an owed trim move, Preview only, a Restore that was sent and every
 rebuild of the tables (`configure`) close it; a lost link, a burn, a hand edit, Undo and a cancelled Start or Restore do not. Its height is its own height, less
 where the table's choices and first row need the room, and never less than its title row and one line; the rest scrolls
 inside, and it takes no part in the choice of the arrangement. "Show" switches to the To do view and outlines the line's
-cells, for the second line only those that need more time, not those with no data yet; it is off where the line has none.
+cells, for the second line only Still off and Ride more, not those with no data yet; it is off where the line has none.
 The outline (`VeCellGrid.paintOutlines`) covers nothing a cell shows: it is cut around the value and at the squares
 of the shape or fill circle and the badge (`VeCellMarks.cutOut`), and leaves the outermost line to the done and changed
 frames. "Show" never selects any, so Lock cells does not act on them, and it scrolls only after the tables are laid out. A

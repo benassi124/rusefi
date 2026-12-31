@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * What the console must remember about learned trims that were moved into the VE and cleared in the ECU's RAM while its
@@ -84,6 +85,22 @@ final class VeTrimDebt {
     boolean saved;
     /** The move began and has not reached DONE. */
     boolean moving;
+    /**
+     * [tag:ve_restore_after_move] The ECU holds moved trims again and they belong to this VE, which Restore wrote for
+     * them or live tuning started on; it goes along with live tuning's writes and with edits of some cells
+     * ({@link #sees}). Null while there is none. A VE made from it does not hold the trims, however near to the moved
+     * one it comes, and trims that are gone from it were cleared by hand, not by the move.
+     */
+    @Nullable
+    private byte[][] ownVe;
+    /** {@link #ownVe} is for the trims of an earlier move: {@link #trimFreeVe} and a VE made from it hold those. */
+    private boolean ownEarlier;
+    /**
+     * The VE the last look found, made from {@link #ownVe} in steps the tab saw; null when it is another one, such as
+     * the one an Undo of Restore brings back. Not saved: nobody saw what came between.
+     */
+    @Nullable
+    private byte[][] madeVe;
 
     /** @param bridgeVe the in-between VE, or null when it is the moved one */
     VeTrimDebt(byte[][] trimFreeVe, double[][][] flashTrims, byte[][] movedVe, @Nullable byte[][] bridgeVe) {
@@ -153,10 +170,14 @@ final class VeTrimDebt {
     /**
      * VE Autotune's own confirmed write outside a move (live tuning, an Apply without trims, Restore of the starting
      * VE) turned {@code before} into {@code after}: when {@code before} holds the trims, so does {@code after}, however
-     * far the write moved the cells. The trim-free VE never does.
+     * far the write moved the cells. The trim-free VE never does. Neither does a VE written on {@link #ownVe}.
      */
     void wrote(byte[][] before, byte[][] after) {
-        if (!moving && holdsTrims(before) && !Arrays.deepEquals(after, trimFreeVe) && fits(after)) {
+        if (ownVe != null && fits(after) && Arrays.deepEquals(before, ownVe)) {
+            belongTo(after);
+        } else if (madeVe != null && fits(after) && Arrays.deepEquals(before, madeVe)) {
+            madeVe = copy(after);
+        } else if (!moving && holdsTrims(before) && !Arrays.deepEquals(after, trimFreeVe) && fits(after)) {
             writtenVe = copy(after);
         }
     }
@@ -164,6 +185,140 @@ final class VeTrimDebt {
     @Nullable
     byte[][] writtenVe() {
         return writtenVe;
+    }
+
+    /** The trims this record tells of, its own or an earlier move's, that the ECU holds now; null for none. */
+    @Nullable
+    double[][][] back(double[][][] read) {
+        if (VeTrimMove.back(flashTrims, read)) {
+            return flashTrims;
+        }
+        return earlierTrims.stream().filter(earlier -> VeTrimMove.back(earlier, read)).findFirst().orElse(null);
+    }
+
+    /**
+     * [tag:ve_restore_after_move] Restore starting VE, after a move that came after Start, gave the ECU {@code ve}, the
+     * starting VE with the trims in: it holds them as the moved VE does, so its Burn has the ECU save the cleared trims,
+     * and old ones that come back on it count twice. An unfinished move ends with it.
+     * @param free the VE that gives the same fuel with {@link #flashTrims} on top
+     * @return the record from now on: this one, or, where {@code ve} is the VE this one knows as trim-free (the session
+     *         wrote just the trims), one that began at Start
+     */
+    VeTrimDebt restored(byte[][] ve, byte[][] free) {
+        moving = false;
+        if (!Arrays.deepEquals(ve, trimFreeVe)) {
+            writtenVe = copy(ve);
+            return this;
+        }
+        return startingWith(free, flashTrims, ve);
+    }
+
+    /**
+     * [tag:ve_restore_after_move] A record as if the move had been made at Start: {@code trims} belong to {@code free} and
+     * are in {@code holding}. It keeps the burned VEs and the other trims flash may hold.
+     */
+    VeTrimDebt startingWith(byte[][] free, double[][][] trims, byte[][] holding) {
+        VeTrimDebt debt = new VeTrimDebt(free, trims, holding, null);
+        Stream.concat(Collections.singleton(flashTrims).stream(), earlierTrims.stream())
+            .filter(earlier -> earlier != trims).limit(MAX_EARLIER).forEach(debt.earlierTrims::add);
+        debt.burned.addAll(burned);
+        debt.saved = saved;
+        return debt;
+    }
+
+    /**
+     * [tag:ve_restore_after_move] Restore wrote {@code ve} for {@code trims}, which the ECU holds again. All the record
+     * knows of the move stays: an Undo of Restore brings back a VE that holds the trims.
+     * @param before the VE the ECU ran until then
+     */
+    void restoredFor(double[][][] trims, byte[][] ve, byte[][] before) {
+        if (trims != flashTrims && !earlierTrims.contains(trims)) {
+            earlierTrims.add(0, trims);
+            while (earlierTrims.size() > MAX_EARLIER) {
+                earlierTrims.remove(earlierTrims.size() - 1);
+            }
+        }
+        if (holdsTrims(before)) {
+            writtenVe = copy(before);
+        }
+        belongTo(ve);
+        ownEarlier = trims != flashTrims;
+    }
+
+    /** [tag:ve_restore_after_move] Live tuning starts on {@code ve} with {@code trims}, which belong to it. */
+    void startsOn(byte[][] ve, double[][][] trims) {
+        belongTo(ve);
+        ownEarlier &= !VeTrimMove.stored(flashTrims, trims);
+    }
+
+    /** [tag:ve_restore_after_move] The trims the ECU holds belong to this VE: the move is over. */
+    void belongTo(byte[][] ve) {
+        moving = false;
+        ownVe = copy(ve);
+        madeVe = ownVe;
+    }
+
+    /**
+     * [tag:ve_restore_after_move] The working tune has this VE. An Undo of Restore ends {@link #madeVe}, a Redo brings
+     * it back. A VE that is like neither, as after a hand edit of the whole table, comes from the one seen before it.
+     * @param watched the tab saw every step since the last look; false when it was hidden, a tune was loaded or the
+     *                console restarted
+     */
+    void sees(byte[][] ve, boolean watched) {
+        if (ownVe == null || Arrays.deepEquals(ve, madeVe) || !fits(ve)) {
+            return;
+        }
+        if (belongsTo(ve)) {
+            belongTo(ve);
+        } else {
+            madeVe = watched && madeVe != null && !madeWithTrims(ve) ? copy(ve) : null;
+        }
+    }
+
+    /** The VE is {@link #ownVe}, or has more of it than of a VE that holds the trims. */
+    private boolean belongsTo(byte[][] ve) {
+        return ownVe != null && fits(ve)
+            && (Arrays.deepEquals(ve, ownVe) || !madeWithTrims(ve) && hasMostOf(ownVe, movedVe, ve, false));
+    }
+
+    /**
+     * In the cells the move changed, the VE has more of the moved VE, or of the newest one with the trims in, than of
+     * {@link #ownVe}. The other cells hold no trims, whatever a hand edit made of them. Where {@link #ownVe} is for the
+     * trims of an earlier move, the VE from before the last move holds those as well ({@link #ownEarlier}).
+     */
+    private boolean madeWithTrims(byte[][] ve) {
+        return hasMostOf(movedVe, ownVe, ve, true) || writtenVe != null && hasMostOf(writtenVe, ownVe, ve, true)
+            || ownEarlier && hasMostOf(trimFreeVe, ownVe, ve, false);
+    }
+
+    /**
+     * In more than half of the cells where the two sources differ, the VE has exactly the value of the first.
+     * @param movedOnly only the cells the move changed count
+     */
+    private boolean hasMostOf(byte[][] source, byte[][] other, byte[][] ve, boolean movedOnly) {
+        int differ = 0;
+        int same = 0;
+        for (int table = 0; table < ve.length; table++) {
+            int size = cellSize(table);
+            for (int at = 0; at + size <= ve[table].length; at += size) {
+                long value = value(source[table], at, size);
+                if (value != value(other[table], at, size) && (!movedOnly || moveChanged(table, at, size))) {
+                    differ++;
+                    same += value(ve[table], at, size) == value ? 1 : 0;
+                }
+            }
+        }
+        return same * 2 > differ;
+    }
+
+    /** The move changed this cell. */
+    private boolean moveChanged(int table, int at, int size) {
+        return value(movedVe[table], at, size) != value(trimFreeVe[table], at, size);
+    }
+
+    /** The newest VE holds the moved trims, and no VE that does was burned. */
+    boolean unburned() {
+        return burned.isEmpty() && madeVe == null;
     }
 
     /** The VE has the trim-free VE's layout. */
@@ -199,6 +354,9 @@ final class VeTrimDebt {
      * ({@link #wrote}) holds them too, and so does one that comes from it the same way.
      */
     boolean holdsTrims(byte[][] ve) {
+        if (belongsTo(ve) || Arrays.deepEquals(ve, madeVe)) {
+            return false;
+        }
         return derivedFrom(ve, movedVe) || !Arrays.deepEquals(bridgeVe, trimFreeVe) && Arrays.deepEquals(ve, bridgeVe)
             || derivedFrom(ve, bridgeVe)
             || writtenVe != null && (Arrays.deepEquals(ve, writtenVe) || derivedFrom(ve, writtenVe));
@@ -223,7 +381,9 @@ final class VeTrimDebt {
 
     /**
      * {cells where {@code source} differs from the trim-free VE, of them those where {@code ve} holds the trim-free
-     * value, those where it comes from the source ({@link #derivedFrom})}; all zero when the layouts differ.
+     * value, those where it comes from the source ({@link #derivedFrom})}; all zero when the layouts differ. With an
+     * {@link #ownVe} only the cells the move changed count: the newest VE with the trims in may be one scaled by hand
+     * before Restore, and the same scale on {@link #ownVe} gives its values everywhere else.
      */
     private int[] cells(byte[][] ve, byte[][] source) {
         int[] cells = new int[3];
@@ -239,7 +399,7 @@ final class VeTrimDebt {
                 long free = value(trimFreeVe[table], at, size);
                 long moved = value(source[table], at, size);
                 long now = value(ve[table], at, size);
-                if (moved != free) {
+                if (moved != free && (ownVe == null || moveChanged(table, at, size))) {
                     cells[0]++;
                     if (now == free) {
                         cells[1]++;
@@ -275,7 +435,8 @@ final class VeTrimDebt {
      */
     boolean knows(byte[][] ve) {
         return Arrays.deepEquals(ve, trimFreeVe) || Arrays.deepEquals(ve, movedVe) || Arrays.deepEquals(ve, bridgeVe)
-            || writtenVe != null && Arrays.deepEquals(ve, writtenVe) || containsTrims(ve);
+            || writtenVe != null && Arrays.deepEquals(ve, writtenVe) || Arrays.deepEquals(ve, ownVe)
+            || containsTrims(ve);
     }
 
     /**
@@ -291,6 +452,10 @@ final class VeTrimDebt {
             return Check.CLEAR;
         }
         boolean earlierBack = earlierTrims.stream().anyMatch(earlier -> VeTrimMove.stored(earlier, trims));
+        boolean own = belongsTo(ve);
+        if (own && (back || earlierBack)) {
+            return Check.BELONG;
+        }
         if (!back && earlierBack) {
             // Every VE this record knows comes from one that contains the earlier trims, but only a burned one that
             // contains its own holds them in every cell they raise, and is in flash, where the cleared trims are saved.
@@ -302,7 +467,7 @@ final class VeTrimDebt {
             return Check.UNFINISHED;
         }
         if (move == VeTrimMove.Trims.CLEAR && trimFree && !Arrays.deepEquals(ve, movedVe)
-                && !VeTrimMove.nearZero(flashTrims)) {
+                && !own && !VeTrimMove.nearZero(flashTrims)) {
             return Check.LOST;
         }
         if (!back) {
@@ -318,13 +483,21 @@ final class VeTrimDebt {
         return burned.isEmpty() && fromTrimFree(ve) ? Check.NEVER_BURNED : Check.UNKNOWN;
     }
 
-    /** After a check: trims that belong to the VE end a move; the record goes unless it carries earlier trims. */
+    /** The ECU holds the old trims and runs a VE without them. */
+    static boolean belong(Check check) {
+        return check == Check.BELONG || check == Check.NEVER_BURNED;
+    }
+
+    /**
+     * After a check: trims that belong to the VE end a move. The record goes, unless it carries earlier trims or, on
+     * {@link #ownVe}, a burned VE with the trims in, which the next key cycle brings back.
+     */
     boolean settled(Check check) {
-        if (check != Check.BELONG && check != Check.NEVER_BURNED) {
+        if (!belong(check)) {
             return false;
         }
         moving = false;
-        return earlierTrims.isEmpty();
+        return earlierTrims.isEmpty() && (ownVe == null || burned.isEmpty());
     }
 
     /** Start or Apply finishes this move, or writes its VE again after it was undone. */
@@ -399,6 +572,10 @@ final class VeTrimDebt {
         node.setProperty("burned", String.join(",", burned));
         node.setProperty("saved", saved);
         node.setProperty("moving", moving);
+        if (ownVe != null) {
+            node.setProperty("own_ve", encode(ownVe, size));
+            node.setProperty("own_earlier", ownEarlier);
+        }
     }
 
     private static String encode(double[][][] trims, int count) {
@@ -535,6 +712,14 @@ final class VeTrimDebt {
             }
             debt.saved = node.getBoolProperty("saved");
             debt.moving = node.getBoolProperty("moving");
+            String ownText = node.getProperty("own_ve", null);
+            if (ownText != null) {
+                debt.ownVe = decode(ownText, tables, size);
+                if (debt.ownVe == null) {
+                    return null;
+                }
+                debt.ownEarlier = node.getBoolProperty("own_earlier", false);
+            }
             return debt;
         } catch (RuntimeException e) {
             return null;

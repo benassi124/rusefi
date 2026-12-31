@@ -7,6 +7,7 @@ import com.rusefi.core.preferences.storage.Node;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.*;
+import java.text.ParseException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -155,6 +156,18 @@ final class VeFilterRow {
 
     double limit() {
         return limit == null ? Double.NaN : ((Number) limit.getValue()).doubleValue();
+    }
+
+    /** Takes what is typed in the limit's field as when the field loses the keyboard; what is no number goes. */
+    void takeTyped() {
+        if (limit == null) {
+            return;
+        }
+        try {
+            limit.commitEdit();
+        } catch (ParseException e) {
+            ((JSpinner.DefaultEditor) limit.getEditor()).getTextField().setValue(limit.getValue());
+        }
     }
 
     boolean passes(Map<String, Double> frame) {

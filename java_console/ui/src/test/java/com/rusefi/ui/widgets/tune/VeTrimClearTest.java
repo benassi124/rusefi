@@ -348,8 +348,9 @@ class VeTrimClearTest {
             + "was adding +12 % to make up for them. This only adds fuel; nothing to do. The ECU was asked to save "
             + "them.", line);
         record.saved = false;
-        assertTrue(VeTrimClear.line(record).endsWith("nothing to do. Not saved in the ECU: a key cycle may bring them "
-            + "back."), VeTrimClear.line(record));
+        // [tag:ve_trim_clear_save_owed] Until the ECU took the save there is something to do.
+        assertTrue(VeTrimClear.line(record).endsWith("to make up for them. This only adds fuel. Not saved in the ECU "
+            + "yet: leave the ignition on."), VeTrimClear.line(record));
         String detail = VeTrimClear.detail(record, null);
         assertTrue(detail.contains("Rear near 3500 rpm, 60 kPa: ECU adding +12 %; 16 trims below -0.5 % (largest "
             + "-18 %), 16 written; read back: 16 cleared; save asked for, not confirmed. Cells (rpm/kPa): 3000/50 "
@@ -583,7 +584,8 @@ class VeTrimClearTest {
         assertTrue(record.saveSent);
         assertNull(record.saved);
         assertEquals("the ECU did not answer", record.ended);
-        assertTrue(VeTrimClear.line(record).endsWith("Not saved in the ECU: a key cycle may bring them back."));
+        assertTrue(VeTrimClear.line(record).endsWith("This only adds fuel. Not saved in the ECU yet: leave the "
+            + "ignition on."), VeTrimClear.line(record));
         assertTrue(VeTrimClear.detail(record, null).contains("; save asked for, not confirmed (the ECU did not "
             + "answer)"), VeTrimClear.detail(record, null));
     }

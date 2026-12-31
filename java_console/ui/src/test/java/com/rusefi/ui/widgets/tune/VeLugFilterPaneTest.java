@@ -52,7 +52,7 @@ class VeLugFilterPaneTest {
                 assertTrue(summary.contains(", steady 0 s"), summary);
                 // Readings outside the zone are learned again.
                 rig.frames(frame(METRIC, 2000, 50, 1.08, 1.08), 2);
-                assertEquals("learning", rig.pane.statusStrip.textForUnitTest(REAR));
+                assertEquals("8 % lean, learning", rig.pane.statusStrip.textForUnitTest(REAR));
             } catch (IniParsingException e) {
                 throw new AssertionError(e);
             }

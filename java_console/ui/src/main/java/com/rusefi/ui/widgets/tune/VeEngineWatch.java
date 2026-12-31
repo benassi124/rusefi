@@ -4,6 +4,7 @@ import com.rusefi.core.SensorCentral;
 import com.rusefi.core.SensorSubscription;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 /**
@@ -16,6 +17,8 @@ final class VeEngineWatch {
     private final LongSupplier clock;
     private volatile double rpm = Double.NaN;
     private volatile long polledAt;
+    /** Some poll since {@link #takeRan} did not show RPM 0. */
+    private final AtomicBoolean ran = new AtomicBoolean();
     @Nullable
     private SensorCentral.ResponseListenerToken token;
 
@@ -40,6 +43,14 @@ final class VeEngineWatch {
     void poll(double rpm) {
         this.rpm = rpm;
         polledAt = clock.getAsLong();
+        if (!(rpm == 0)) {
+            ran.set(true);
+        }
+    }
+
+    /** [tag:ve_locked_fit] Whether some poll since the last call showed the engine running, or no RPM. */
+    boolean takeRan() {
+        return ran.getAndSet(false);
     }
 
     /** The newest poll is fresh and shows RPM 0. */

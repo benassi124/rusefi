@@ -6,6 +6,7 @@ import com.rusefi.core.preferences.storage.Node;
 import com.rusefi.ini.reader.IniParsingException;
 import org.junit.jupiter.api.Test;
 
+import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,14 +88,17 @@ class VeCellMarksPaneTest {
             VeCellMemory.Mark touched = mark(rig, 1, 1);
             assertNotNull(touched, "the written cell is touched");
             assertTrue(shown(rig, 0).has(1, 1, VeTableCells.Mark.TOUCHED));
+            assertFalse(shown(rig, 0).corner(1, 1), "it changed in this session: no corner");
             assertFalse(shown(rig, 0).has(1, 1, VeTableCells.Mark.DONE));
             String sentence = rig.pane.tableView.cells().sentence(0, 1, 1);
             assertTrue(sentence.endsWith(" " + changedOn(touched) + "."), sentence);
 
-            // This session measures the cell it changed inside the band: Done and Touched, the tooltip keeps saying it.
+            // This session measures the cell it changed inside the band: Done and Touched, of which Done shows; the
+            // tooltip keeps saying it.
             rig.frames(fixed(), 25);
             assertTrue(shown(rig, 0).has(1, 1, VeTableCells.Mark.DONE));
             assertTrue(shown(rig, 0).has(1, 1, VeTableCells.Mark.TOUCHED), "both");
+            assertFalse(shown(rig, 0).corner(1, 1));
             sentence = rig.pane.tableView.cells().sentence(0, 1, 1);
             assertTrue(sentence.endsWith(" " + changedOn(mark(rig, 1, 1)) + "."), sentence);
 
@@ -105,6 +109,74 @@ class VeCellMarksPaneTest {
             assertNull(mark(rig, 2, 2), "Done is never stored");
             assertFalse(rig.pane.tableView.cells().sentence(0, 2, 2).contains(CHANGED_ON));
         });
+    }
+
+    /**
+     * [tag:ve_one_mark] The corner is for a cell the tab changed before the session shown: none during the session that
+     * changed it nor after its Stop, and from the next Start on, unless the cell is done. The legend counts the corners.
+     */
+    @Test
+    void theCornerShowsFromTheNextStartOn() throws Exception, IniParsingException {
+        IniFileModel ini = VeAutotuneTestModel.ini();
+        SwingUtilities.invokeAndWait(() -> {
+            VeAutotuneLivePaneTest.Rig rig = marked(ini, new Node());
+            VeTableView view = rig.pane.tableView;
+            view.cylinders[0].doClick();
+            VeCellGrid grid = view.grids.get(0);
+            fresh(view);
+            int changed = grid.changedCount();
+            assertTrue(changed > 0);
+            assertTrue(view.changedLegend.isVisible());
+            assertFalse(view.legend.get(VeTableCells.Mark.TOUCHED).isVisible(), "no corner, no entry");
+            assertEquals(grid.cellText(1, 1) + ", Changed", name(grid, 1, 1), "and no word of the corner");
+            rig.pane.start.doClick();
+            assertFalse(rig.pane.liveActive());
+            assertFalse(shown(rig, 0).corner(1, 1), "after Stop the session still shows");
+            assertEquals(changed, grid.changedCount());
+
+            rig.pane.refresh();
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            fresh(view);
+            assertTrue(shown(rig, 0).corner(1, 1), "the change is an earlier session's");
+            assertEquals(0, grid.changedCount());
+            assertFalse(view.changedLegend.isVisible());
+            JLabel legend = view.legend.get(VeTableCells.Mark.TOUCHED);
+            assertFalse(legend.isVisible(), "the frame of the write, seconds old, still shows in the corner's place");
+            for (long[] row : view.cells().tables[0].writtenAt) {
+                java.util.Arrays.fill(row, Long.MIN_VALUE);
+            }
+            view.refresh();
+            assertTrue(legend.isVisible());
+            assertEquals("Touched " + changed, legend.getText());
+            assertEquals(changed, view.markedCount(0));
+            assertTrue(name(grid, 1, 1).endsWith(", Touched"), name(grid, 1, 1));
+
+            // Done takes the corner's place, for the legend too; the tab still remembers the cell.
+            rig.frames(fixed(), 25);
+            assertTrue(shown(rig, 0).has(1, 1, VeTableCells.Mark.DONE));
+            assertFalse(shown(rig, 0).corner(1, 1));
+            assertNotNull(mark(rig, 1, 1));
+            fresh(view);
+            int corners = view.cells().count(0, VeTableCells.Mark.TOUCHED);
+            assertTrue(corners < changed, corners + " of " + changed);
+            assertEquals("Touched " + corners, legend.getText());
+            assertEquals(grid.cellText(1, 1) + ", Done", name(grid, 1, 1), "and no word of the corner");
+            assertEquals(changed, view.markedCount(0), "Clear marks counts every remembered cell");
+        });
+    }
+
+    /** The table's cells and its legend as they are now. */
+    private static void fresh(VeTableView view) {
+        view.cells().invalidate();
+        view.refresh();
+    }
+
+    /** What a screen reader calls the cell. */
+    private static String name(VeCellGrid grid, int row, int col) {
+        int shownRow = grid.table.getRowCount() - 1 - row;
+        return grid.table.prepareRenderer(grid.table.getCellRenderer(shownRow, col + 1), shownRow, col + 1)
+            .getAccessibleContext().getAccessibleName();
     }
 
     /** Stop and Start in the same console run keep the collected data and the Done marks, as before. */
@@ -311,8 +383,9 @@ class VeCellMarksPaneTest {
             };
             view.clearMarks.actionPerformed(null);
             assertEquals(1, asked.size(), "nothing selected: every cell shown, after a question");
-            assertEquals("Clear the touched marks of " + count + " cells in the Rear table? The VE stays as it is.",
-                asked.get(0));
+            assertEquals(0, view.cells().count(0, VeTableCells.Mark.TOUCHED), "each changed since Start: no corner");
+            assertEquals("Clear the touched marks of " + count + " cells in the Rear table? Cells that are done or "
+                + "changed since Start show no corner and count here too. The VE stays as it is.", asked.get(0));
             assertEquals(count, view.markedCount(0), "no: nothing cleared");
 
             // A done cell has no touched mark: nothing to clear, and nothing says it was. Stored row 2 shows as row 1
@@ -326,6 +399,7 @@ class VeCellMarksPaneTest {
             grid.table.changeSelection(2, 2, false, false);
             view.clearMarks.actionPerformed(null);
             assertNull(mark(rig, 1, 1), "the selected cell lost its mark");
+            assertTrue(shown(rig, 0).changed(1, 1), "its dotted frame stays");
             assertFalse(shown(rig, 0).has(1, 1, VeTableCells.Mark.TOUCHED));
             assertTrue(rig.pane.liveState.getText().startsWith("Touched marks cleared on 1 cell."),
                 rig.pane.liveState.getText());

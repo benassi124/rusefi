@@ -37,7 +37,7 @@ final class VeTableCells {
         DONE("Done"),
         /**
          * [tag:ve_cell_marks] VE Autotune wrote the cell, live or by Apply, and it still holds that value: a hollow
-         * badge in the done badge's corner, which a done cell's badge covers.
+         * badge in the done badge's corner, where nothing else takes its place ({@link Table#corner}).
          */
         TOUCHED("Touched"),
         LIMITED("Limited"),
@@ -59,7 +59,10 @@ final class VeTableCells {
 
         VeAutotune tune(int table);
 
-        /** What the cell offers now: within the live session's limits while it writes. */
+        /**
+         * What the cell offers now: within the live session's limits while it writes, by the same judgement after its
+         * Stop, else what Apply writes ([tag:ve_after_stop]).
+         */
         VeCellProposal proposal(int table, int row, int col);
 
         /** The cell's fuel change since live tuning's Start as a fraction; NaN while no live session holds the table. */
@@ -100,6 +103,52 @@ final class VeTableCells {
          */
         default double dueShare(int table, int row, int col) {
             return Double.NaN;
+        }
+
+        /**
+         * [tag:ve_locked_fit] The learned trim the ECU has in the cell now, as a fraction, 0 where it applies none; NaN
+         * where it has or may have one whose value is not known.
+         */
+        default double ecuTrim(int table, int row, int col) {
+            return tune(table).trim(row, col);
+        }
+
+        /**
+         * [tag:ve_after_stop] The learned trim the tab read last in the cell, as a fraction, also where the ECU may
+         * have learned on since ({@link #ecuTrim}) or a read failed since; 0 where none was read.
+         */
+        default double lastTrim(int table, int row, int col) {
+            return tune(table).trim(row, col);
+        }
+
+        /**
+         * [tag:ve_trim_clear_loop_off] In a live session and after its Stop, where closed loop is held off: the learned
+         * trim, as a fraction, that takes fuel out of the cell and that no trim clear takes away, so a cell whose VE is
+         * right reads lean by it; 0 for none.
+         */
+        default double leftTrim(int table, int row, int col) {
+            return 0;
+        }
+
+        /**
+         * The ECU gives the trim of {@link #leftTrim} back by itself, now or after Stop, or Move trims cannot help
+         * ([tag:ve_trim_other_load]).
+         */
+        default boolean leftTrimComesBack(int table, int row, int col) {
+            return false;
+        }
+
+        /**
+         * [tag:ve_locked_fit] The ECU adds trims that it keeps by another load than the VE's ([tag:ve_trim_other_load]):
+         * no read of them tells what a cell of this table gets.
+         */
+        default boolean trimsOnOtherLoad() {
+            return false;
+        }
+
+        /** [tag:ve_locked_fit] The tune has closed loop on: the wideband reads what it leaves of a cell's error. */
+        default boolean closedLoopOn() {
+            return false;
         }
 
         /**
@@ -161,6 +210,8 @@ final class VeTableCells {
         final boolean[][] builds;
         /** [tag:ve_cell_need] What each cell still needs, taken with everything else here. */
         final VeCellNeed[][] need;
+        /** [tag:ve_cell_need] The cell had enough data to be listed when it was last looked at ({@link #enough}). */
+        private final boolean[][] enough;
         private final String[][][] text;
         /** The change view shows the change since Start. */
         boolean sinceStart;
@@ -184,6 +235,7 @@ final class VeTableCells {
             fill = new double[rows][cols];
             builds = new boolean[rows][cols];
             need = new VeCellNeed[rows][cols];
+            enough = new boolean[rows][cols];
             for (VeCellNeed[] row : need) {
                 java.util.Arrays.fill(row, VeCellNeed.NONE);
             }
@@ -219,6 +271,22 @@ final class VeTableCells {
 
         boolean has(int row, int col, Mark mark) {
             return (marks[row][col] & 1 << mark.ordinal()) != 0;
+        }
+
+        /**
+         * [tag:ve_one_mark] The cell shows the touched corner, or will once the frame of a write has faded: it is touched,
+         * not done, and what the tool changed it was before the session shown.
+         */
+        boolean corner(int row, int col) {
+            return has(row, col, Mark.TOUCHED) && !has(row, col, Mark.DONE) && !changed(row, col);
+        }
+
+        /**
+         * The cell's fuel changed since Start by an amount its change shows ({@link #changeText}), in a table a live
+         * session holds: the one rule of the dotted frame, its count and the touched corner that gives way to it.
+         */
+        boolean changed(int row, int col) {
+            return sinceStart && Math.abs(change[row][col]) >= 0.05;
         }
 
         private static double[][] nan(int rows, int cols) {
@@ -304,6 +372,11 @@ final class VeTableCells {
         return scale;
     }
 
+    /** The VE view's number: the VE in the ECU once a live session holds the table, before that the VE after Apply. */
+    private static double shownVe(VeAutotune tune, VeCellProposal cell, int row, int col, boolean sinceStart) {
+        return sinceStart ? tune.ve.values[row][col] : cell.newVe;
+    }
+
     private boolean compute(long now, Changed changed) {
         dirty = false;
         computedAt = now;
@@ -325,7 +398,7 @@ final class VeTableCells {
             for (int row = 0; row < table.rows; row++) {
                 for (int col = 0; col < table.cols; col++) {
                     VeCellProposal cell = source.proposal(t, row, col);
-                    double ve = sinceStart ? tune.ve.values[row][col] : cell.newVe;
+                    double ve = shownVe(tune, cell, row, col, sinceStart);
                     double change = sinceStart ? source.sinceStart(t, row, col) * 100 : cell.offeredPercent;
                     double seconds = tune.secondsSinceChange(row, col);
                     proposes |= !sinceStart && cell.newVe != cell.oldVe;
@@ -333,12 +406,15 @@ final class VeTableCells {
                     double error = error(tune, row, col, cell);
                     int edge = errorEdge(tune, row, col, cell);
                     boolean inBand = !Double.isNaN(error) && Math.abs(error) < doneWithin(t, row, cell) * 100;
-                    double fill = status == 0 ? fill(source, t, row, col, cell) : 0;
-                    boolean builds = status == 0 && builds(buildUp(source, t, row, col, cell));
+                    boolean enough = enough(t, row, col, cell, seconds);
+                    VeCellNeed need = VeCellNeed.of(source, t, row, col, cell, enough);
+                    // [tag:ve_fill_mark] A cell listed as without data shows no data circle.
+                    boolean shape = status != 0 || need.look == VeCellNeed.Look.NO_DATA;
+                    double fill = shape ? 0 : fill(source, t, row, col, cell);
+                    boolean builds = !shape && builds(buildUp(source, t, row, col, cell));
                     // [tag:ve_cell_marks] Done is this session's judgement; touched comes from the kept marks.
                     int marks = status | touchedMark(source, t, row, col);
                     boolean leaner = cell.newVe < cell.oldVe || cell.newVe == cell.oldVe && cell.wantedPercent < 0;
-                    VeCellNeed need = VeCellNeed.of(source, t, row, col, cell);
                     boolean look = viewChanged || marks != table.marks[row][col] || leaner != table.leaner[row][col]
                         || inBand != table.inBand[row][col] || fill != table.fill[row][col]
                         || builds != table.builds[row][col] || need != table.need[row][col];
@@ -369,6 +445,8 @@ final class VeTableCells {
                         look = true;
                     }
                     table.need[row][col] = need;
+                    table.enough[row][col] = enough || need.look == VeCellNeed.Look.STILL_OFF
+                        || need.look == VeCellNeed.Look.DONE;
                     table.text[View.TODO.ordinal()][row][col] = need.look == VeCellNeed.Look.STILL_OFF
                         ? table.text[View.ERROR.ordinal()][row][col] : "";
                     table.inBand[row][col] = inBand;
@@ -514,10 +592,109 @@ final class VeTableCells {
     /**
      * [tag:ve_fill_mark] The cell wants less fuel where live tuning takes no more fuel out of its table
      * ({@link Source#takesNoFuelOut}): its removal does not go out. The one answer for the cell box's line and status,
-     * the tooltip sentence, the cockpit's count of changing cells and the fill mark.
+     * the tooltip sentence and the fill mark.
      */
     static boolean removalRefused(Source source, int table, VeCellProposal cell) {
         return needs(cell) < 0 && source.takesNoFuelOut(table);
+    }
+
+    /** [tag:ve_locked_fit] After the VE of a locked cell whose readings a hand edit cleared. */
+    static final String BEFORE_EDIT = "measured before the edit";
+    /** [tag:ve_locked_fit] Before what a locked cell reads; a narrow box leaves it out first. */
+    static final String READS = "Reads ";
+    /** [tag:ve_locked_fit] After what a locked cell reads, in place of {@link #READS}, for a tune with closed loop on. */
+    static final String WITHOUT_LOOP = " without closed loop";
+    /** [tag:ve_locked_fit] Before the trim the ECU has in a locked cell; a narrow box leaves this part out next. */
+    static final String ECU_TRIM = "ECU trim ";
+    /** [tag:ve_locked_fit] In place of what a locked cell reads where that rests on a trim the tab does not know. */
+    static final String TRIM_UNKNOWN = ECU_TRIM + "not known";
+    /** [tag:ve_locked_fit] In place of it where no read of the trims would tell ({@link Source#trimsOnOtherLoad}). */
+    static final String TRIMS_ON_OTHER_LOAD = "No VE to type: the trims use another load";
+    /** The smallest trim a locked cell's line names, in percent. */
+    private static final double NAMED_TRIM_PERCENT = 0.5;
+
+    /**
+     * [tag:ve_locked_fit] For an operator who tunes a locked cell by hand: how far it reads off with the ECU's trims as
+     * they are and the VE that would fit while they stay, "Reads 10.7 % rich · VE 64.6 would fit"
+     * ({@link VeAutotune#lockedFit}); "this VE fits" where that is the VE the cell holds, and no VE where none follows
+     * from the reading. Where the tune has closed loop on, the wideband reads what that leaves of it, so the line says
+     * "10.7 % rich without closed loop". Where the VE view shows another VE there than the cell holds (the VE after
+     * Apply, with the trims moved into it), the line names the one it holds: "VE 80.8 fits", "VE 64.6 would fit, now
+     * 60.0". Then the trim the ECU has there, "ECU trim -10 %": the VE counts on it, and while live tuning
+     * runs and after its Stop the AFR error view's own number is the VE's alone and so differs from this one by it.
+     * {@link #TRIM_UNKNOWN} where the trim is not known, {@link #TRIMS_ON_OTHER_LOAD} where no read tells: neither the
+     * reading nor the VE follows then. After an edit that cleared the readings the VE stays until the cell has a number
+     * again, "VE 64.6 would fit · measured before the edit". Empty for any other cell.
+     * The cell box's line and the end of the hover text.
+     */
+    static String lockedText(Source source, int table, int row, int col, VeCellProposal cell) {
+        if (cell.status != VeCellProposal.Status.LOCKED) {
+            return "";
+        }
+        VeAutotune tune = source.tune(table);
+        double trim = source.ecuTrim(table, row, col);
+        VeAutotune.LockedFit fit = tune.lockedFit(row, col, Double.isNaN(trim) ? 0 : trim, source.limits());
+        if (fit == null) {
+            double kept = tune.fitBeforeEdit(row, col, trim);
+            return Double.isNaN(kept) ? "" : fits(source, table, row, col, cell, kept, true) + VeCockpit.PARTS + BEFORE_EDIT;
+        }
+        if (Double.isNaN(trim)) {
+            return source.trimsOnOtherLoad() ? TRIMS_ON_OTHER_LOAD : TRIM_UNKNOWN;
+        }
+        String reads = fit.edge != 0 ? farText(fit.reads)
+            : Math.abs(fit.reads) < VeAutotune.LockedFit.ON_TARGET_PERCENT ? VeCockpit.ON_TARGET
+            : String.format(Locale.ROOT, "%.1f %% %s", Math.abs(fit.reads), fit.reads < 0 ? "rich" : "lean");
+        String text = source.closedLoopOn() ? capital(reads) + WITHOUT_LOOP : READS + reads;
+        if (!Double.isNaN(fit.ve)) {
+            text += VeCockpit.PARTS + fits(source, table, row, col, cell, fit.ve, false);
+        }
+        return text + trimPart(trim);
+    }
+
+    /** " · ECU trim -10 %" for the end of a cell's line; empty for a trim too small to name. */
+    private static String trimPart(double trim) {
+        double percent = Math.rint(trim * 1000) / 10;
+        return Math.abs(percent) < NAMED_TRIM_PERCENT ? ""
+            : VeCockpit.PARTS + ECU_TRIM + (percent < 0 ? "-" : "+") + amount(percent) + " %";
+    }
+
+    /** [tag:ve_after_stop] {@link #trimPart} of {@link #trimOnTop}. */
+    static String trimOnTopPart(Source source, int table, int row, int col, VeCellProposal cell) {
+        return trimPart(trimOnTop(source, table, row, col, cell));
+    }
+
+    /**
+     * [tag:ve_after_stop] The trim to name in a cell of a session, as a fraction: the one the tab read last there. The
+     * cell is judged by its VE alone, and the wideband reads its fuel with this trim on top, so a done cell need not
+     * read on target. While live tuning runs only a done cell names it, after its Stop every one. 0 where the ECU
+     * counts none, outside a session, and for a locked cell, whose own line names it.
+     */
+    private static double trimOnTop(Source source, int table, int row, int col, VeCellProposal cell) {
+        return source.live() && cell.status != VeCellProposal.Status.WITHIN_DEADBAND
+            || Double.isNaN(source.sinceStart(table, row, col)) || source.trimsOnOtherLoad()
+            || cell.status == VeCellProposal.Status.LOCKED ? 0 : source.lastTrim(table, row, col);
+    }
+
+    /**
+     * [tag:ve_locked_fit] "VE 64.6 would fit", or that the cell holds it; with the VE the cell holds wherever the VE view
+     * shows another one beside the line.
+     * @param beforeEdit measured before the edit: no reading yet says that the VE typed in fits
+     */
+    private static String fits(Source source, int table, int row, int col, VeCellProposal cell, double ve,
+                               boolean beforeEdit) {
+        String fits = "VE " + veText(ve);
+        String holds = veText(cell.oldVe);
+        boolean held = veText(ve).equals(holds);
+        if (veText(shownVe(source.tune(table), cell, row, col, !Double.isNaN(source.sinceStart(table, row, col))))
+                .equals(holds)) {
+            return held && !beforeEdit ? "this VE fits" : fits + " would fit";
+        }
+        return held ? fits + " fits" : fits + " would fit, now " + holds;
+    }
+
+    /** The text at the start of a line. */
+    static String capital(String text) {
+        return Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 
     /** [tag:ve_cell_marks] {@link Mark#TOUCHED} as a bit when the cell holds a kept touched mark, else 0. */
@@ -614,18 +791,60 @@ final class VeTableCells {
         return Math.max(0, 1 - (clock.getAsLong() - at) / (double) WRITTEN_MILLIS);
     }
 
-    /** Cells of the table that carry the mark now. */
+    /** Cells of the table that show the mark now ([tag:ve_one_mark]: a touched one only where its corner shows). */
     int count(int table, Mark mark) {
         Table cells = tables[table];
         int count = 0;
         for (int row = 0; row < cells.rows; row++) {
             for (int col = 0; col < cells.cols; col++) {
-                if (mark == Mark.WRITTEN ? written(table, row, col) > 0 : cells.has(row, col, mark)) {
+                if (mark == Mark.WRITTEN ? written(table, row, col) > 0
+                        : mark == Mark.TOUCHED ? cells.corner(row, col) && written(table, row, col) <= 0
+                        : cells.has(row, col, mark)) {
                     count++;
                 }
             }
         }
         return count;
+    }
+
+    /** [tag:ve_cell_marks] Cells of the table that hold a touched mark, those that show no corner too. */
+    int countRemembered(int table) {
+        int count = 0;
+        for (int row = 0; row < tables[table].rows; row++) {
+            for (int col = 0; col < tables[table].cols; col++) {
+                count += source.remembered(table, row, col) != null ? 1 : 0;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * [tag:ve_cell_need] What the cell needs now, by the rule and the memory the table shows it with: for the counts
+     * beside the table, which are taken more often than its cells.
+     * @param cell the cell's proposal, which the caller has
+     */
+    VeCellNeed need(int table, int row, int col, VeCellProposal cell) {
+        return VeCellNeed.of(source, table, row, col, cell,
+            enough(table, row, col, cell, source.tune(table).secondsSinceChange(row, col)));
+    }
+
+    /**
+     * [tag:ve_cell_need] The cell has the data to be listed, or had it at the last look and has not lost data since.
+     * What a cell needs follows its estimate ({@link VeAutotune#fullWeight}), so near that edge the same data would be
+     * over a quarter and under it by turns.
+     * @param seconds the cell's data now, which falls only when it starts again; 0 also for a written cell that holds
+     *                nothing but the data it kept, so a cell without any data has not kept it
+     */
+    private boolean enough(int table, int row, int col, VeCellProposal cell, double seconds) {
+        Table last = tables[table];
+        return last.enough[row][col] && cell.weight > 0 && seconds >= last.seconds[row][col]
+            || VeCellNeed.enough(source, table, row, col, cell);
+    }
+
+    /** [tag:ve_joint_table] What the cell says for both tables, from the looks and the numbers they show. */
+    VeJointNeed joint(int row, int col) {
+        return VeJointNeed.of(tables[0].need[row][col].look, tables[0].error[row][col],
+            tables[1].need[row][col].look, tables[1].error[row][col]);
     }
 
     /** [tag:ve_cell_need] Cells of the table with this look. */
@@ -693,7 +912,7 @@ final class VeTableCells {
 
     /**
      * [tag:ve_after_stop] Who makes a cell's coming change: "the next update " while live tuning writes, "a new Start "
-     * after Stop (nothing is sent then), "Apply " outside a session.
+     * after Stop (nothing is sent then, and the cell is judged as that Start judges it), "Apply " outside a session.
      */
     static String whoChanges(Source source, boolean session) {
         return !session ? "Apply " : source.live() ? "the next update " : "a new Start ";
@@ -928,6 +1147,10 @@ final class VeTableCells {
             text = source.proposal(table, row, col).status == VeCellProposal.Status.NO_DATA && note == null ? lug + "."
                 : lug + ". " + text;
         }
+        String locked = lockedText(source, table, row, col, source.proposal(table, row, col));
+        if (!locked.isEmpty()) {
+            text += " " + locked + ".";
+        }
         // [tag:ve_cell_marks] When the tool changed it.
         String changed = changedText(source, table, row, col);
         return changed.isEmpty() ? text : text + " " + changed + ".";
@@ -973,9 +1196,12 @@ final class VeTableCells {
                 + ".";
         }
         if (cell.leftOut) {
-            return String.format(Locale.ROOT, "Apply clears the learned trim of -%s %% here without moving it into the "
-                + "VE (a large trim at high load may be wrong), so the cell gets %s %% more fuel until you tune it "
-                + "live.", amount(cell.trim * 100), amount(cell.offeredPercent));
+            // [tag:ve_locked_fit] Live tuning never writes a locked cell.
+            boolean locked = cell.status == VeCellProposal.Status.LOCKED;
+            return String.format(Locale.ROOT, "%sApply clears the learned trim of -%s %% here without moving it into the "
+                + "VE (a large trim at high load may be wrong), so the cell gets %s %% more fuel until you %stune it "
+                + "live.", locked ? "Locked. " : "", amount(cell.trim * 100), amount(cell.offeredPercent),
+                locked ? "unlock it and " : "");
         }
         switch (cell.status) {
             case LOCKED:
@@ -1007,7 +1233,9 @@ final class VeTableCells {
                         + (session ? "; " + sofar : "") + ".";
                 }
                 return "Done: reads within ± " + VeLimits.number(doneWithin(table, row, cell) * 100)
-                    + " % AFR error of its target, so it is left alone" + (session ? "; " + sofar : "") + ".";
+                    + " % AFR error of its target"
+                    + (trimOnTopPart(source, table, row, col, cell).isEmpty() ? "" : WITHOUT_TRIM)
+                    + ", so it is left alone" + (session ? "; " + sofar : "") + ".";
             case SESSION_LIMIT:
                 if (VeCockpit.lastStep(cell)) {
                     // [tag:ve_session_limit_step] The step to the limit is still to go out.
@@ -1020,7 +1248,7 @@ final class VeTableCells {
                     + source.limits().sessionText() + ".";
             case LIMITED:
                 if (cell.trimHold == VeCellProposal.TrimHold.HELD) {
-                    return held(cell);
+                    return session && !source.live() ? heldAfterStop(cell) : held(cell);
                 }
                 if (removalRefused(source, table, cell)) {
                     return asks + NO_FUEL_OUT_SENTENCE + (session ? "; " + sofar : "") + ".";
@@ -1088,6 +1316,15 @@ final class VeTableCells {
             + "stopped.");
     }
 
+    /** [tag:ve_after_stop] {@link #held} after Stop: the VE follows a trim the ECU gives back only after Start. */
+    private static String heldAfterStop(VeCellProposal cell) {
+        return cell.heldByTrim() && cell.trimLearns ? "Held: " + takesOut(cell) + ". A new Start takes more out "
+            + (cell.trimOnOtherLoad ? "if" : "once") + " the ECU gives it back." : held(cell);
+    }
+
+    /** [tag:ve_after_stop] In a session's done cell's sentence, where the ECU has a trim: the wideband reads it too. */
+    static final String WITHOUT_TRIM = " without the ECU's trim";
+
     /** [tag:ve_trim_other_load] What a cell held by a trim does while the ECU learns its trims, under a VE override. */
     static final String TRIM_FOLLOWS_OTHER_LOAD = "The VE follows if the ECU gives it back.";
 
@@ -1134,6 +1371,9 @@ final class VeTableCells {
         }
         if (cell.trimHold == VeCellProposal.TrimHold.HELD || cell.trimHold == VeCellProposal.TrimHold.CUT) {
             text.append(String.format(Locale.ROOT, "; ECU trim %+.1f %% stays", cell.holdingTrim * 100));
+        } else if (!trimOnTopPart(source, table, row, col, cell).isEmpty()) {
+            text.append(String.format(Locale.ROOT, "; ECU trim %+.1f %% stays",
+                trimOnTop(source, table, row, col, cell) * 100));
         }
         double seconds = tune.secondsSinceChange(row, col);
         String whose = tune.everChanged(row, col) ? SINCE_CHANGE : "";

@@ -58,24 +58,38 @@ final class VeStatusStrip extends JPanel {
     /** What the operator must read whole at once, whatever the font: the kept lines are measured by these. */
     private static final String[] PROBLEMS = {VeAutotunePane.LEAN_ADDING, VeAutotunePane.LEAN_NO_MORE,
         VeAutotunePane.TRIMS_CHANGED_LINE};
+    /**
+     * [tag:ve_card_on_target] The longest a card says while it learns, the words of a preview included. Which of them
+     * needs the most lines at a width depends on the font.
+     */
+    private static final String[] LEARNING = {"on target, " + VeAutotunePane.learningLine(false, 0).text,
+        "88 % rich, " + VeAutotunePane.learningLine(false, 0).text,
+        "88 % lean, " + VeAutotunePane.learningLine(false, 0).text,
+        "0.8 % lean, " + VeAutotunePane.learningLine(false, 0).text, VeAutotunePane.learningLine(false, 1).text};
     private static final int MIN_ROWS = 2;
     /** Space between two cards at 100 %. */
     static final int GAP = 6;
     static final int GAP_STRIP = 4;
     final List<Row> rows = new ArrayList<>();
     private boolean horizontal;
+    /** [tag:ve_grown_column] How much larger everything in the column's cards is; 1 side by side. */
+    private float grown = 1;
     /** Side by side with the reading on one line: the full-width cards over the table on a low screen. */
     private boolean inline;
     /** Counts lines only; never shown. */
     private final VeMessageArea ruler = new VeMessageArea(1);
     /** The cards' widths the lines are measured at, see {@link #setWidths}; 0 while no cockpit gave them. */
     private int columnWidth;
+    /** [tag:ve_grown_column] How much larger the cards are in the column, whether they are there or not. */
+    private float columnGrown = 1;
     private int stripWidth;
     private int inlineWidth;
     /** [tag:ve_sentence_lines] The sentence lines kept in the column, in the strip and at full width. */
     private int columnLines = SENTENCE_LINES;
     private int stripLines = SENTENCE_LINES;
     private int inlineLines = 1;
+    /** Whether every problem is whole on {@link #inlineLines} at the present width. */
+    private boolean inlineWhole;
     /** What the lines were measured for last. */
     private List<Object> linesFor = new ArrayList<>();
 
@@ -85,9 +99,14 @@ final class VeStatusStrip extends JPanel {
         setRows(new ArrayList<>());
     }
 
+    /** Pixels per 100 % pixel in the strip and over the table, where nothing grows. */
+    private static int px(float size) {
+        return Math.round(size * VeCellTarget.unit());
+    }
+
     /** Space between two cards: tighter in the strip above the table, where every pixel of height counts. */
     private int gap() {
-        return Math.round((horizontal ? GAP_STRIP : GAP) * VeCellTarget.unit());
+        return Math.round((horizontal ? GAP_STRIP : GAP) * grown * VeCellTarget.unit());
     }
 
     /** One card per cylinder name; none leaves the cards for {@link #showGeneral}. */
@@ -97,6 +116,7 @@ final class VeStatusStrip extends JPanel {
         ((GridLayout) getLayout()).setVgap(gap());
         for (int i = 0; i < Math.max(MIN_ROWS, names.size()); i++) {
             Row row = new Row(i < names.size() ? names.get(i) : "");
+            row.setGrown(grown);
             row.setHorizontal(horizontal);
             row.setInline(inline);
             rows.add(row);
@@ -123,9 +143,22 @@ final class VeStatusStrip extends JPanel {
         return horizontal;
     }
 
+    /** [tag:ve_grown_column] Every word, number and space of the cards this many times as large. */
+    void setGrown(float grown) {
+        if (this.grown == grown) {
+            return;
+        }
+        this.grown = grown;
+        ((GridLayout) getLayout()).setVgap(gap());
+        for (Row row : rows) {
+            row.setGrown(grown);
+        }
+        revalidate();
+    }
+
     /**
      * Full width over the table: side by side, the reading on one line, one sentence line kept (every problem fits one
-     * line at that width; a longer text still grows the card rather than being cut).
+     * line at that width; for a longer text see {@link Row#setLines}).
      */
     void setInline(boolean inline) {
         if (this.inline == inline) {
@@ -146,11 +179,13 @@ final class VeStatusStrip extends JPanel {
     /**
      * The cards' widths in each arrangement, whichever shows now.
      * @param column in the column
+     * @param grown  how much larger than usual the column shows them
      * @param strip  in the strip above the table; 0 where the pane is too narrow for more than the usual lines
      * @param inline over the table; 0 there too
      */
-    void setWidths(int column, int strip, int inline) {
+    void setWidths(int column, float grown, int strip, int inline) {
         columnWidth = column;
+        columnGrown = grown;
         stripWidth = strip;
         inlineWidth = inline;
         fitLines();
@@ -163,18 +198,20 @@ final class VeStatusStrip extends JPanel {
     }
 
     /**
-     * [tag:ve_sentence_lines] How many sentence lines each arrangement keeps, so that every problem reads whole at its
-     * full size in any font. They follow the widths and the font, never the sentence shown, so nothing moves when a
-     * problem comes. The console's font on Windows keeps {@link #SENTENCE_LINES}, and one over the table; a wider font
-     * ({@link #widerThanConsole}) the lines it needs, in a strip those from {@link VeCockpit#STRIP_WHOLE_FROM} on.
+     * [tag:ve_sentence_lines] How many sentence lines each arrangement keeps, so that every problem, and what a card
+     * says while it learns, reads whole at its full size in any font. They follow the widths and the font, never the
+     * sentence shown, so nothing moves when a problem comes. The console's font on Windows keeps
+     * {@link #SENTENCE_LINES}, and one over the table; a wider font ({@link #widerThanConsole}) the lines it needs, in
+     * a strip those from {@link VeCockpit#STRIP_WHOLE_FROM} on.
      */
     private void fitLines() {
         Font base = Row.base();
         List<Object> now = new ArrayList<>();
         now.add(base);
         now.add(VeCellTarget.unit());
-        int column = columnWidth > 0 ? columnWidth : Math.max(getWidth(), Row.px(VeCockpit.NARROWEST)
-            - 2 * Row.px(VeCockpit.PAD));
+        now.add(columnGrown);
+        int column = columnWidth > 0 ? columnWidth : Math.max(getWidth(), px(VeCockpit.NARROWEST)
+            - 2 * px(VeCockpit.PAD));
         now.add(column);
         now.add(stripWidth);
         now.add(inlineWidth);
@@ -197,23 +234,28 @@ final class VeStatusStrip extends JPanel {
         columnLines = SENTENCE_LINES;
         stripLines = SENTENCE_LINES;
         inlineLines = 1;
+        // Side by side: the card's margins, icon, name and reading leave the rest to the sentence.
+        int taken = px(14) + px(10) + Math.round(base.getSize2D() * SENTENCE_SCALE) + 4 + px(6) + names + 2 * px(12);
+        int targetWidth = target.stringWidth("target 88.8");
+        int inlineText = inlineWidth - taken - targetWidth - px(10) - numbers(base, READING_SCALE_INLINE, unit);
         if (widerThanConsole(base)) {
-            columnLines = lines(sentence, column - Row.px(12) - Row.px(10), columnLines);
-            // Side by side: the card's margins, icon, name and reading leave the rest to the sentence.
-            int taken = Row.px(14) + Row.px(10) + Math.round(base.getSize2D() * SENTENCE_SCALE) + 4 + Row.px(6) + names
-                + 2 * Row.px(12);
-            int targetWidth = target.stringWidth("target 88.8");
-            int strip = taken + Math.max(targetWidth, numbers(base, READING_SCALE_STRIP, unit));
+            FontMetrics large = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * SENTENCE_SCALE
+                * columnGrown));
+            // The card's margins, each a whole number of pixels as the card takes them.
+            int text = column - Math.round(12 * columnGrown * VeCellTarget.unit())
+                - Math.round(10 * columnGrown * VeCellTarget.unit());
+            columnLines = lines(large, text, columnLines);
             if (stripWidth > 0) {
-                stripLines = lines(sentence, stripWidth - strip, stripLines);
-                inlineLines = lines(sentence, inlineWidth - taken - targetWidth - Row.px(10)
-                    - numbers(base, READING_SCALE_INLINE, unit), inlineLines);
+                stripLines = lines(sentence, stripWidth - taken - Math.max(targetWidth, numbers(base,
+                    READING_SCALE_STRIP, unit)), stripLines);
+                inlineLines = lines(sentence, inlineText, inlineLines);
             }
         }
+        inlineWhole = inlineWidth > 0 && lines(sentence, inlineText, inlineLines) == inlineLines;
         int kept = isGeneral() ? inline ? 1 : SENTENCE_LINES : inline ? inlineLines : horizontal ? stripLines
             : columnLines;
         for (Row row : rows) {
-            row.text.setLines(kept, Math.max(SENTENCE_LINES, kept));
+            row.setLines(kept, inline && inlineWhole && !isGeneral());
         }
     }
 
@@ -242,15 +284,17 @@ final class VeStatusStrip extends JPanel {
     }
 
     private int numbers(Font base, float scale, FontMetrics unit) {
-        return getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * scale)).stringWidth("88.8") + Row.px(4)
+        return getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * scale)).stringWidth("88.8") + px(4)
             + unit.stringWidth("AFR");
     }
 
-    /** The lines the longest problem takes at this width, at least this many. */
+    /** The lines the longest problem or learning sentence takes at this width, at least this many. */
     private int lines(FontMetrics metrics, int width, int least) {
         int lines = least;
-        for (String problem : PROBLEMS) {
-            lines = Math.max(lines, ruler.wrapped(problem, metrics, width).size());
+        for (String[] sentences : new String[][]{PROBLEMS, LEARNING}) {
+            for (String sentence : sentences) {
+                lines = Math.max(lines, ruler.wrapped(sentence, metrics, width).size());
+            }
         }
         return lines;
     }
@@ -267,16 +311,43 @@ final class VeStatusStrip extends JPanel {
         super.doLayout();
     }
 
+    /** The cards' height one above the other as the column shows them, whatever they say and wherever they are now. */
+    int columnHeight() {
+        fitLines();
+        Font base = Row.base();
+        base = columnGrown == 1 ? base : base.deriveFont(base.getSize2D() * columnGrown);
+        float unit = columnGrown * VeCellTarget.unit();
+        FontMetrics sentence = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * SENTENCE_SCALE));
+        FontMetrics value = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * READING_SCALE));
+        FontMetrics target = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * TARGET_SCALE_COLUMN));
+        FontMetrics caption = getFontMetrics(base.deriveFont(Font.PLAIN, base.getSize2D()));
+        int icon = Math.round(base.getSize2D() * SENTENCE_SCALE) + 4;
+        int reading = Math.max(value.getHeight(), caption.getHeight() + target.getHeight() - Math.round(4 * unit));
+        int card = Math.max(Math.max(icon, sentence.getHeight()), reading) + Math.round(2 * unit)
+            + (isGeneral() ? SENTENCE_LINES : columnLines) * sentence.getHeight() + 2 * Math.round(6 * unit);
+        int n = getComponentCount();
+        return n * card + (n - 1) * Math.round(GAP * unit);
+    }
+
     /** The cards' height side by side as the strip shows them, their sentence lines kept, whatever they say now. */
     int stripHeight() {
         Font base = Row.base();
         FontMetrics sentence = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * SENTENCE_SCALE));
         FontMetrics value = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * READING_SCALE_STRIP));
         FontMetrics target = getFontMetrics(base.deriveFont(Font.PLAIN, base.getSize2D() * TARGET_SCALE));
-        int reading = value.getHeight() + target.getHeight() - Row.px(4);
-        int card = Math.max(reading, stripLines() * sentence.getHeight()) + 2 * Row.px(3);
+        int reading = value.getHeight() + target.getHeight() - px(4);
+        int card = Math.max(reading, stripLines() * sentence.getHeight()) + 2 * px(3);
         int n = rows.size();
         return n * card + (n - 1) * Math.round(GAP_STRIP * VeCellTarget.unit());
+    }
+
+    /**
+     * Whether no problem makes the cards at full width higher than {@link #inlineHeight}. Close to
+     * {@link VeCockpit#STRIP_WHOLE_FROM} the longest one takes a line more, which would push the table down.
+     */
+    boolean inlineReadsWhole() {
+        fitLines();
+        return inlineWhole;
     }
 
     /** The cards' height at full width, the reading on one line and its sentence lines kept, whatever they say now. */
@@ -286,7 +357,7 @@ final class VeStatusStrip extends JPanel {
         FontMetrics sentence = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * SENTENCE_SCALE));
         FontMetrics value = getFontMetrics(base.deriveFont(Font.BOLD, base.getSize2D() * READING_SCALE_INLINE));
         int icon = Math.round(base.getSize2D() * SENTENCE_SCALE) + 4;
-        int card = Math.max(Math.max(icon, inlineLines * sentence.getHeight()), value.getHeight()) + 2 * Row.px(3);
+        int card = Math.max(Math.max(icon, inlineLines * sentence.getHeight()), value.getHeight()) + 2 * px(3);
         int n = rows.size();
         return n * card + (n - 1) * Math.round(GAP_STRIP * VeCellTarget.unit());
     }
@@ -394,6 +465,16 @@ final class VeStatusStrip extends JPanel {
             return unit + " " + now + (target.isEmpty() ? "" : "   target " + target);
         }
 
+        /**
+         * [tag:ve_card_on_target] How far the reading is from the target, by these two texts: 0.05 is 5 % lean, -0.05
+         * 5 % rich; NaN without one of them. With the read-out smoothing Off the card asks it of the numbers calmed as
+         * in Normal, which are not the ones it prints.
+         */
+        double off() {
+            return now.isEmpty() || target.isEmpty() ? Double.NaN
+                : Double.parseDouble(now) / Double.parseDouble(target) - 1;
+        }
+
         @Override
         public boolean equals(Object o) {
             if (!(o instanceof Reading)) {
@@ -430,6 +511,11 @@ final class VeStatusStrip extends JPanel {
         final JLabel origin = new JLabel();
         /** The same short, left of the reading side by side, while the sentence keeps its lines without its room. */
         final JLabel originBeside = new JLabel("", SwingConstants.TRAILING);
+        /**
+         * [tag:ve_label_spare] Room right of the name and of the target, inside the gap or the margin there: at the
+         * screen's 125 % to 200 % the words are drawn up to this much wider than they measure.
+         */
+        private static final int SPARE = 6;
         /** What the card was laid out for last, so that a new reading of the same sentence lays nothing out again. */
         private String laidOutFor = "";
         Reading reading = Reading.NONE;
@@ -438,6 +524,10 @@ final class VeStatusStrip extends JPanel {
         boolean horizontal;
         /** The reading on one line, the target beside the value; one sentence line kept. */
         boolean inline;
+        private float grown = 1;
+        /** See {@link #setLines}. */
+        private int keptLines = SENTENCE_LINES;
+        private boolean holds;
 
         Row(String cylinder) {
             super(null);
@@ -473,7 +563,7 @@ final class VeStatusStrip extends JPanel {
         }
 
         private void fonts() {
-            Font base = base();
+            Font base = grown == 1 ? base() : base().deriveFont(base().getSize2D() * grown);
             name.setFont(base.deriveFont(Font.BOLD, base.getSize2D() * NAME_SCALE));
             measured.setFont(base.deriveFont(Font.BOLD, base.getSize2D()
                 * (inline ? READING_SCALE_INLINE : horizontal ? READING_SCALE_STRIP : READING_SCALE)));
@@ -481,9 +571,14 @@ final class VeStatusStrip extends JPanel {
             target.setFont(stacked() ? base.deriveFont(Font.BOLD, base.getSize2D() * TARGET_SCALE_COLUMN)
                 : base.deriveFont(Font.PLAIN, base.getSize2D() * TARGET_SCALE));
             targetCaption.setFont(base.deriveFont(Font.PLAIN, base.getSize2D()));
+            for (JLabel ended : new JLabel[]{target, targetCaption}) {
+                ended.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, px(SPARE)));
+            }
+            // [tag:ve_label_spare] The gap before the unit is the value's own.
+            measured.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, px(4)));
             targetCaption.setVisible(stacked());
             showTarget();
-            text.setTextStyle(Font.BOLD, SENTENCE_SCALE);
+            text.setTextStyle(Font.BOLD, SENTENCE_SCALE * grown);
             origin.setFont(base.deriveFont(Font.PLAIN, base.getSize2D()));
             originBeside.setFont(base.deriveFont(Font.PLAIN, base.getSize2D()));
             showOrigin();
@@ -491,6 +586,14 @@ final class VeStatusStrip extends JPanel {
             icon.setPreferredSize(new Dimension(size, size));
             if (level != null) {
                 icon.setIcon(new LevelIcon(level, size - 2, strong(level)));
+            }
+        }
+
+        void setGrown(float grown) {
+            if (this.grown != grown) {
+                this.grown = grown;
+                fonts();
+                invalidate();
             }
         }
 
@@ -510,8 +613,24 @@ final class VeStatusStrip extends JPanel {
             }
         }
 
-        static int px(float size) {
-            return Math.round(size * VeCellTarget.unit());
+        /**
+         * [tag:ve_few_rows] The sentence lines kept, and whether the card holds that height: over the table a line more
+         * takes the table's last rows, so there a longer sentence ends with "…" and the hover text has all of it. Not
+         * one at the levels DANGER and ACTION: that is always whole.
+         */
+        void setLines(int kept, boolean holds) {
+            keptLines = kept;
+            this.holds = holds;
+            fitText();
+        }
+
+        private void fitText() {
+            boolean asks = level == null || level == VeStatus.Level.DANGER || level == VeStatus.Level.ACTION;
+            text.setLines(keptLines, holds && !asks ? keptLines : Math.max(SENTENCE_LINES, keptLines));
+        }
+
+        private int px(float size) {
+            return Math.round(size * grown * VeCellTarget.unit());
         }
 
         private Insets pad() {
@@ -615,7 +734,7 @@ final class VeStatusStrip extends JPanel {
             Dimension nameSize = name.getPreferredSize();
             int readingLeft = right - readingWidth();
             int nameWidth = Math.max(0, Math.min(nameSize.width, (horizontal ? right : readingLeft) - x));
-            name.setBounds(x, lineTop + (line - nameSize.height) / 2, nameWidth, nameSize.height);
+            name.setBounds(x, lineTop + (line - nameSize.height) / 2, nameWidth + px(SPARE), nameSize.height);
             placeReading(readingLeft, right, horizontal ? top + (bottom - top - readingHeight()) / 2 : lineTop);
             if (horizontal) {
                 int from = x + (name.getText().isEmpty() ? 0 : nameWidth + px(12));
@@ -689,22 +808,25 @@ final class VeStatusStrip extends JPanel {
             int baseline = blockTop + big.getAscent();
             int numbersRight = beside() ? right - targetWidth() - px(10) : right;
             int unitLeft = numbersRight - unitWidth;
-            measured.setBounds(from, baseline - big.getAscent(), Math.max(0, unitLeft - px(4) - from), big.getHeight());
+            measured.setBounds(from, baseline - big.getAscent(), Math.max(0, unitLeft - from), big.getHeight());
             unit.setBounds(unitLeft, baseline - small.getAscent(), unitWidth + px(2), small.getHeight());
+            int spare = px(SPARE);
             target.setHorizontalAlignment(SwingConstants.TRAILING);
             targetCaption.setHorizontalAlignment(SwingConstants.TRAILING);
             if (stacked()) {
                 // The number on the reading's baseline, its caption right above it.
                 FontMetrics caption = metrics(targetCaption);
                 int numberTop = baseline - side.getAscent();
-                target.setBounds(numbersRight, numberTop, right - numbersRight, side.getHeight());
+                target.setBounds(numbersRight, numberTop, right - numbersRight + spare, side.getHeight());
                 int captionBaseline = numberTop + side.getAscent() - side.getAscent() * 3 / 4 - px(2);
-                targetCaption.setBounds(numbersRight, captionBaseline - caption.getAscent(), right - numbersRight,
-                    caption.getHeight());
+                targetCaption.setBounds(numbersRight, captionBaseline - caption.getAscent(), right - numbersRight
+                    + spare, caption.getHeight());
             } else if (beside()) {
-                target.setBounds(numbersRight, baseline - side.getAscent(), right - numbersRight, side.getHeight());
+                target.setBounds(numbersRight, baseline - side.getAscent(), right - numbersRight + spare,
+                    side.getHeight());
             } else {
-                target.setBounds(from, baseline + big.getDescent() - px(4), Math.max(0, right - from), side.getHeight());
+                target.setBounds(from, baseline + big.getDescent() - px(4), Math.max(0, right - from) + spare,
+                    side.getHeight());
             }
         }
 
@@ -725,6 +847,7 @@ final class VeStatusStrip extends JPanel {
         void show(VeStatus.Line line, Reading reading) {
             boolean changed = level != line.level;
             level = line.level;
+            fitText();
             sentence.setText(line.text);
             String tip = (line.detail == null ? line.text : line.detail) + (reading.origin.isEmpty() ? ""
                 : "\n\nTarget " + reading.target + ": " + reading.origin + ".");
@@ -839,20 +962,24 @@ final class VeStatusStrip extends JPanel {
     }
 
     static Color dot(VeStatus.Level level) {
-        return TuningStyle.color("Console.Status." + level.colours + ".dot", Color.GRAY);
+        return level == VeStatus.Level.OFF_TARGET ? foreground(level)
+            : TuningStyle.color("Console.Status." + level.colours + ".dot", Color.GRAY);
     }
 
     static Color background(VeStatus.Level level) {
         return TuningStyle.color("Console.Status." + level.colours + ".background", Color.LIGHT_GRAY);
     }
 
+    /** Off target is a plain card: the console's own text on it, which reads stronger than a waiting card's. */
     static Color foreground(VeStatus.Level level) {
-        return TuningStyle.color("Console.Status." + level.colours + ".foreground", Color.BLACK);
+        return level == VeStatus.Level.OFF_TARGET ? TuningStyle.text()
+            : TuningStyle.color("Console.Status." + level.colours + ".foreground", Color.BLACK);
     }
 
     /**
      * The level by shape: a triangle with "!" for a problem, a circle with "!" when it needs the operator, an
-     * hourglass while it waits, a circle with a tick while it works, an empty circle when nothing runs.
+     * hourglass while it waits, a circle with a tick while it works on target, an empty ring while it works off target,
+     * a ring with a dash when nothing runs.
      */
     static final class LevelIcon implements Icon {
         private final VeStatus.Level level;
@@ -868,6 +995,10 @@ final class VeStatusStrip extends JPanel {
             this.level = level;
             this.size = Math.max(10, size);
             this.inverted = inverted;
+        }
+
+        VeStatus.Level levelForUnitTest() {
+            return level;
         }
 
         @Override
@@ -920,6 +1051,10 @@ final class VeStatusStrip extends JPanel {
                         g2.draw(tick);
                         break;
                     }
+                    case OFF_TARGET:
+                        g2.setColor(shape);
+                        g2.drawOval(1, 1, size - 2, size - 2);
+                        break;
                     default:
                         g2.setColor(shape);
                         g2.drawOval(1, 1, size - 2, size - 2);

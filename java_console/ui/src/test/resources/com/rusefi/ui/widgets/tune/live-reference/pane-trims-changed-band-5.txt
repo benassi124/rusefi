@@ -97,7 +97,7 @@ hash t 25.0800/4039147ae147adb0 2dd9ced7b029e839
 press Stop t 25.2000/40393333333332ce
 burn 1 t 25.2000/40393333333332ce tune [-24, 3, -48, 7, -72, 11, -96, 15, -120, 19, 30, 0, 50, 0, 70, 0, 90, 0, -112, 1, -92, 1, -72, 1, -52, 1, -32, 1, -32, 1, 38, 2, 61, 2, 28, 2, 48, 2, 48, 2, 68, 2, -108, 2, 108, 2, -128, 2, -128, 2, -108, 2, -88, 2, -68, 2, -48, 2, -12, 1, 8, 2, 28, 2, 48, 2, 68, 2, 68, 2, 40, 2, 58, 2, -128, 2, -108, 2, -108, 2, -88, 2, -68, 2, -48, 2, -28, 2, -28, 2, -8, 2, 12, 3, 32, 3, 52, 3, -24, 3, -48, 7, -72, 11, -96, 15, -120, 19, 30, 0, 50, 0, 70, 0, 90, 0, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, 14, 0, 0, 4, 0, 0, 1, 0]
 state t 25.3200/403951eb851eb7ec STOPPED "Stopped. This session: Rear: 3 cells changed, largest +10.2 %; Front: 2 cells changed, largest -8.1 %."
-t 25.3200/403951eb851eb7ec tab "Stopped. This session: Rear: 3 cells changed, largest +10.2 %; Front: 2 cells changed, largest -8.1 %." "5 cells not burned yet. Press Burn to ECU to keep them." counts [[3, 0, 0], [0, 0, 0]]
+t 25.3200/403951eb851eb7ec tab "Stopped. This session: Rear: 3 cells changed, largest +10.2 %; Front: 2 cells changed, largest -8.1 %." "5 cells not burned yet. Press Burn to ECU to keep them." counts [[3, 0, 0], [2, 0, 0]]
 burn lands t 26.2800/403a47ae147ae0dc
 press Restore t 26.2800/403a47ae147ae0dc
 edit 6 t 26.2800/403a47ae147ae0dc Rear c1 r1 55.0000/404b800000000000 -> 50.0000/4049000000000000
@@ -107,7 +107,7 @@ edit 6 t 26.2800/403a47ae147ae0dc Front c1 r1 55.2000/404b99999999999a -> 60.000
 edit 6 t 26.2800/403a47ae147ae0dc Front c2 r1 57.0000/404c800000000000 -> 62.0000/404f000000000000
 edits 6 taken true undo steps 1
 state t 26.4000/403a6666666665fa RESTORING "Restoring the starting VE."
-t 26.4000/403a6666666665fa tab "Restoring the starting VE." "5 cells not burned yet. Press Burn to ECU to keep them." counts [[3, 0, 0], [0, 0, 0]]
+t 26.4000/403a6666666665fa tab "Restoring the starting VE." "5 cells not burned yet. Press Burn to ECU to keep them." counts [[3, 0, 0], [2, 0, 0]]
 burn 2 t 26.6400/403aa3d70a3d7036 tune [-24, 3, -48, 7, -72, 11, -96, 15, -120, 19, 30, 0, 50, 0, 70, 0, 90, 0, -112, 1, -92, 1, -72, 1, -52, 1, -32, 1, -32, 1, -12, 1, 8, 2, 28, 2, 48, 2, 48, 2, 68, 2, 88, 2, 108, 2, -128, 2, -128, 2, -108, 2, -88, 2, -68, 2, -48, 2, -12, 1, 8, 2, 28, 2, 48, 2, 68, 2, 68, 2, 88, 2, 108, 2, -128, 2, -108, 2, -108, 2, -88, 2, -68, 2, -48, 2, -28, 2, -28, 2, -8, 2, 12, 3, 32, 3, 52, 3, -24, 3, -48, 7, -72, 11, -96, 15, -120, 19, 30, 0, 50, 0, 70, 0, 90, 0, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, -109, 14, 0, 0, 4, 0, 0, 1, 0]
 state t 26.6400/403aa3d70a3d7036 RESTORED "The starting VE is back in the ECU. Live tuning stopped."
 status t 26.6400/403aa3d70a3d7036 Rear c1 r1 WITHIN_DEADBAND -> NO_DATA
@@ -201,7 +201,7 @@ end shown Front c3 r1 VE "64.0" CHANGE "" ERROR "" DATA ""
 end shown Front c4 r1 VE "66.0" CHANGE "" ERROR "" DATA ""
 end shown Front c0 r2 VE "66.0" CHANGE "" ERROR "" DATA ""
 end shown Front c1 r2 VE "68.0" CHANGE "" ERROR "" DATA ""
-end shown Front c2 r2 VE "70.0" CHANGE "" ERROR "-15.6" DATA "7.5"
+end shown Front c2 r2 VE "70.0" CHANGE "" ERROR "-8.0" DATA "7.5"
 end shown Front c3 r2 VE "72.0" CHANGE "" ERROR "" DATA ""
 end shown Front c4 r2 VE "74.0" CHANGE "" ERROR "" DATA ""
 end shown Front c0 r3 VE "74.0" CHANGE "" ERROR "" DATA ""

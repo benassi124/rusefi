@@ -169,7 +169,7 @@ final class VeLiveDyno {
     /** Closed loop wakes this long after the dyno starts, as the firmware does after each start. */
     double closedLoopDelay;
     /** Per cylinder and region idle, power, cruise, overrun: the held STFT integrators (fractions). */
-    private final double[][] integrators = new double[2][4];
+    final double[][] integrators = new double[2][4];
     private final double[] noiseState = new double[2];
     private double nextNoise;
     double time;
@@ -199,6 +199,9 @@ final class VeLiveDyno {
     /** The trims the ECU's flash holds: what a key cycle loads; set at the first Start, changed by a save only. */
     @Nullable
     double[][][] flash;
+    /** The trims the ECU's RAM held when the current session started; null without trims. */
+    @Nullable
+    double[][][] trimsAtStart;
     /** Per table, whether the next session writes it. */
     final boolean[] writable = {true, true};
     /** Every trim cell write: {bank, row, col, value, trim before}. */
@@ -207,6 +210,16 @@ final class VeLiveDyno {
     boolean rescueSetting = true;
     /** The rescue's trigger begins clears by itself; false leaves only {@link #beginClear}. */
     boolean autoTrigger = true;
+    /**
+     * [tag:ve_trim_clear_loop_off] How long the answer to a trim read takes (it holds the trims of when it was asked
+     * for), how long a trim cell's write waits for the link, and how long it then takes to reach the ECU's RAM, in
+     * seconds; 0 for at once.
+     */
+    double trimReadTakes;
+    double trimWriteWaits;
+    double trimWriteTakes;
+    /** The trim requests on their way, each with when it goes on. */
+    private final List<Object[]> trimLink = new ArrayList<>();
     /** Per cylinder, seconds the true lambda ran more than 2 % lean while the engine ran without a cut. */
     final double[] leanSeconds = new double[2];
     private double rpmNow;
@@ -449,11 +462,12 @@ final class VeLiveDyno {
 
                 @Override
                 public boolean linkFree() {
-                    return !(time < linkHeldUntil) && (clear == null || !clear.busy());
+                    return !(time < linkHeldUntil) && (clear == null || !clear.holdsLink());
                 }
             }));
         }
         writer.start(time);
+        trimsAtStart = ramTrims();
         if (flash == null && trims != null) {
             flash = ramTrims();
         }
@@ -463,7 +477,25 @@ final class VeLiveDyno {
             clear = new VeTrimClear(ecu, tunes.size(), new VeTrimClear.Facts() {
                 @Override
                 public boolean on() {
+                    return onLoopOff() && !(keepArmed && detector);
+                }
+
+                @Override
+                public boolean onLoopOff() {
                     return rescue && rescueSetting && writer == live && writer.active();
+                }
+
+                @Override
+                public double learnsNothingUntil() {
+                    return !closedLoop && !stft ? Double.POSITIVE_INFINITY : keepArmed && detector
+                        ? writer.keepArmed().tookAt() + SUSPEND_SECONDS - VeAutotunePane.SUSPEND_MARGIN_SECONDS
+                        : Double.NaN;
+                }
+
+                @Override
+                public boolean learnsNothingOnLink(double until) {
+                    return time - newestFrame <= VeTrimClear.MAX_FRAME_GAP
+                        && (!closedLoop && !stft || Double.isFinite(until) && detector);
                 }
 
                 @Override
@@ -948,6 +980,9 @@ final class VeLiveDyno {
 
         void update(double now) {
             this.now = now;
+            while (!trimLink.isEmpty() && now >= (Double) trimLink.get(0)[0] - 1e-9) {
+                ((Runnable) trimLink.remove(0)[1]).run();
+            }
             if (history[0][0][0] == null) {
                 record();
             }
@@ -1111,7 +1146,17 @@ final class VeLiveDyno {
 
         @Override
         public void readTrims(Consumer<double[][][]> result) {
-            result.accept(rescue && connection != null ? ramTrims() : null);
+            double[][][] read = rescue && connection != null ? ramTrims() : null;
+            onTrimLink(trimReadTakes, () -> result.accept(read));
+        }
+
+        /** Goes on after these seconds; at once with none. */
+        private void onTrimLink(double seconds, Runnable then) {
+            if (seconds > 0) {
+                trimLink.add(new Object[]{now + seconds, then});
+            } else {
+                then.run();
+            }
         }
 
         @Override
@@ -1131,10 +1176,16 @@ final class VeLiveDyno {
         @Override
         public void zeroTrimCell(VeLtftTrims.ZeroCell cell, java.util.function.BooleanSupplier stillWanted,
                                  Consumer<Boolean> result) {
-            if (!stillWanted.getAsBoolean()) {
-                result.accept(null);
-                return;
-            }
+            onTrimLink(trimWriteWaits, () -> {
+                if (!stillWanted.getAsBoolean()) {
+                    result.accept(null);
+                    return;
+                }
+                onTrimLink(trimWriteTakes, () -> land(cell, result));
+            });
+        }
+
+        private void land(VeLtftTrims.ZeroCell cell, Consumer<Boolean> result) {
             if (!rescue || trims == null || connection == null) {
                 result.accept(false);
                 return;

@@ -142,6 +142,10 @@ final class VeBothCells {
      * A touched cell's sentence only fills an empty line, so it counts as none and never hides the status.
      */
     private static String ownWords(VeTableCells.Source source, int table, int row, int col, String status) {
+        if (VeCockpit.LOCKED.equals(status)) {
+            // [tag:ve_locked_fit] That it is locked matters here; what would fit stands in the cell's own box.
+            return status;
+        }
         String detail = VeCockpit.detail(source, table, row, col, VeTableCells.View.VE);
         if (!detail.isEmpty() && !detail.equals(VeTableCells.changedText(source, table, row, col))) {
             return detail;

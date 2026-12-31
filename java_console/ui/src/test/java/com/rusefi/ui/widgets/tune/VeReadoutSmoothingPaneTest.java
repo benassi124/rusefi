@@ -16,8 +16,8 @@ import static com.rusefi.ui.widgets.tune.VeAutotuneTestModel.frame;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * "Read-out smoothing" calms only the two big numbers of the cylinder cards: the learning, the writes, the LEAN card,
- * the status texts and the Details readings take every raw reading as before.
+ * "Read-out smoothing" calms only the two big numbers of the cylinder cards and what a learning card says of them: the
+ * learning, the writes, the LEAN card, every other status text and the Details readings take every raw reading.
  */
 class VeReadoutSmoothingPaneTest {
     private static final boolean METRIC = true;
@@ -86,6 +86,14 @@ class VeReadoutSmoothingPaneTest {
         int leanFrames;
     }
 
+    /**
+     * [tag:ve_card_on_target] What the card says before "learning" follows from its big number: how it agrees with it
+     * in each setting is {@link VeOnTargetCardTest}'s.
+     */
+    private static String withoutShare(String text) {
+        return text.replaceFirst("^(on target|[0-9.]+ % (rich|lean)), learning", "learning");
+    }
+
     private static String line(VeStatus.Line line) {
         return line == null ? "-" : line.level + "|" + line.text + "|" + line.detail;
     }
@@ -112,8 +120,9 @@ class VeReadoutSmoothingPaneTest {
                 if (lean != null) {
                     trace.leanFrames++;
                 }
-                text.append(" || ").append(pane.statusStrip.textForUnitTest(t))
-                    .append(" | ").append(pane.statusStrip.levelForUnitTest(t))
+                VeStatus.Level level = pane.statusStrip.levelForUnitTest(t);
+                text.append(" || ").append(withoutShare(pane.statusStrip.textForUnitTest(t)))
+                    .append(" | ").append(level == VeStatus.Level.OFF_TARGET ? VeStatus.Level.WORKING : level)
                     .append(" | ").append(line(lean))
                     .append(" | ").append(reading.unit).append(" target ").append(reading.target)
                     .append(" ").append(reading.origin).append(" ").append(reading.originShort)
@@ -166,7 +175,10 @@ class VeReadoutSmoothingPaneTest {
         return trace;
     }
 
-    /** Off, Normal and Strong: the same proposals, writes, LEAN lines and status texts; only the big numbers differ. */
+    /**
+     * Off, Normal and Strong: the same proposals, writes, LEAN lines and status texts; only the big numbers differ, and
+     * what a learning card says of them.
+     */
     @Test
     void theSettingChangesOnlyTheTwoBigNumbers() throws Exception, IniParsingException {
         IniFileModel ini = VeAutotuneTestModel.ini();

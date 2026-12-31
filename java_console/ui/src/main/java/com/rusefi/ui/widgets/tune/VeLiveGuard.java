@@ -1,6 +1,9 @@
 package com.rusefi.ui.widgets.tune;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.List;
 
 /**
@@ -20,6 +23,15 @@ final class VeLiveGuard {
     static final double LEAN_SECONDS = 0.5;
     /** The report stays this long after the last lean reading, so it does not flicker. */
     static final double LEAN_SHOW_SECONDS = 1;
+    /** {@link #rightWithoutTrim} goes by the mean over this long: one frame alone is too noisy to choose words by. */
+    static final double MEAN_SECONDS = 1;
+    /**
+     * [tag:ve_trim_clear_loop_off] {@link #rightWithoutTrim} begins below {@link #RIGHT_BELOW} above the target live
+     * tuning aims at and lasts until {@link #RIGHT_UNTIL} above it: readings that scatter about one limit would swap
+     * the warning's words about once a second.
+     */
+    static final double RIGHT_BELOW = 0.02;
+    static final double RIGHT_UNTIL = 0.06;
 
     private final List<VeAutotune> tunes;
     /** Per table, the rows where a lean reading is warned of. */
@@ -29,17 +41,23 @@ final class VeLiveGuard {
     /** Per table, the operating point (rpm and load axis values) of the newest lean reading. */
     private final double[] leanX;
     private final double[] leanY;
+    /** Per table, {time, lambda over the target live tuning aims at} of the last {@link #MEAN_SECONDS}, usable ones. */
+    private final List<Deque<double[]>> readings = new ArrayList<>();
+    /** Per table, {@link #rightWithoutTrim(int)} as of the newest frame. */
+    private final boolean[] rightWithoutTrim;
 
     VeLiveGuard(List<VeAutotune> tunes, VeLimits limits) {
         this.tunes = tunes;
         warningRows = new boolean[tunes.size()][];
         for (int t = 0; t < tunes.size(); t++) {
             warningRows[t] = tunes.get(t).warningRows(limits);
+            readings.add(new ArrayDeque<>());
         }
         leanSince = new double[tunes.size()];
         lastLean = new double[tunes.size()];
         leanX = new double[tunes.size()];
         leanY = new double[tunes.size()];
+        rightWithoutTrim = new boolean[tunes.size()];
         Arrays.fill(leanSince, Double.NaN);
         Arrays.fill(lastLean, Double.NaN);
     }
@@ -60,6 +78,12 @@ final class VeLiveGuard {
         boolean fuelled = running && (held & LEAN_ON_PURPOSE) == 0 && !afterStart;
         for (int c = 0; c < tunes.size(); c++) {
             VeAutotune tune = tunes.get(c);
+            // [tag:ve_effective_target] As live tuning aims, not by the richer target of the warning: a cell it calls
+            // right gets no fuel, whatever the target table says.
+            keepReading(readings.get(c), frame.time, fuelled && wideband[c] == null
+                ? tune.leanness(frame.values) * tune.enrichment(frame.values).total() : Double.NaN);
+            rightWithoutTrim[c] = mean(readings.get(c)) * (1 + tune.appliedTrim(frame.values))
+                < 1 + (rightWithoutTrim[c] ? RIGHT_UNTIL : RIGHT_BELOW);
             boolean lean = fuelled && wideband[c] == null && highLoad(tune, warningRows[c], frame)
                 && tune.leannessForWarning(frame.values) > 1 + LEAN_SHARE;
             leanSince[c] = !lean ? Double.NaN : Double.isNaN(leanSince[c]) ? frame.time : leanSince[c];
@@ -69,6 +93,28 @@ final class VeLiveGuard {
                 leanY[c] = tune.ve.yValue(frame.values);
             }
         }
+    }
+
+    private static void keepReading(Deque<double[]> readings, double time, double leanness) {
+        if (Double.isFinite(leanness)) {
+            readings.addLast(new double[]{time, leanness});
+        }
+        while (!readings.isEmpty() && !(time - readings.peekFirst()[0] <= MEAN_SECONDS)) {
+            readings.removeFirst();
+        }
+    }
+
+    private static double mean(Deque<double[]> readings) {
+        return readings.stream().mapToDouble(reading -> reading[1]).average().orElse(Double.NaN);
+    }
+
+    /**
+     * [tag:ve_trim_clear_loop_off] Without the ECU's learned trim the table's cylinder would read about on the target
+     * live tuning aims at, so no fuel is coming for it. Kept over every frame, not only while it runs lean: the
+     * warning starts with the right words. False without readings, or where the frames do not say what trim is applied.
+     */
+    boolean rightWithoutTrim(int table) {
+        return rightWithoutTrim[table];
     }
 
     private static boolean highLoad(VeAutotune tune, boolean[] rows, VeAutotuneFrame frame) {

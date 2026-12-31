@@ -63,6 +63,24 @@ class VeApplySequenceTest {
             }
         }
 
+        /**
+         * [tag:ve_keep_armed] When set, the ECU takes every keep-armed write and this hears of it; else none goes out.
+         */
+        Runnable keepArmedTaken;
+        int keepArmedWrites;
+
+        @Override
+        public void keepArmed(int offset, byte[] bytes, java.util.function.BooleanSupplier stillWanted,
+                              Consumer<VeKeepArmed.Answer> result) {
+            if (keepArmedTaken == null || !stillWanted.getAsBoolean()) {
+                result.accept(null);
+                return;
+            }
+            keepArmedWrites++;
+            keepArmedTaken.run();
+            result.accept(VeKeepArmed.Answer.TAKEN);
+        }
+
         FakeEcu(ConfigurationImage image, double[][][] trims) {
             working = image.clone();
             ram = image.clone();
@@ -318,21 +336,38 @@ class VeApplySequenceTest {
             heldTrimWrites.remove(0).run();
         }
 
+        /** Runs when the ECU takes the save command, before it answers: its flash then gets the trims of its RAM. */
+        Runnable savesTrims = () -> {
+        };
+        /** Save commands stay on their way until {@link #releaseSave}. */
+        boolean holdSaves;
+        final List<Runnable> heldSaves = new ArrayList<>();
+
         @Override
         public void saveTrims(Consumer<Boolean> result) {
             saves++;
             log.add("save");
-            if (link != null) {
-                link.submit("save", 1, null, () -> {
-                    if (saveAnswers) {
-                        result.accept(saveWorks);
+            Object sentOn = connection;
+            Runnable reaches = () -> {
+                if (saveAnswers && connection == sentOn) {
+                    if (saveWorks) {
+                        savesTrims.run();
                     }
-                }, null);
-                return;
+                    result.accept(saveWorks);
+                }
+            };
+            if (holdSaves) {
+                heldSaves.add(reaches);
+            } else if (link != null) {
+                link.submit("save", 1, null, reaches, null);
+            } else {
+                reaches.run();
             }
-            if (saveAnswers) {
-                result.accept(saveWorks);
-            }
+        }
+
+        /** The oldest save command on its way reaches the ECU now. */
+        void releaseSave() {
+            heldSaves.remove(0).run();
         }
 
         /** When set, every request shares this one link, in the order sent, each piece taking its time. */

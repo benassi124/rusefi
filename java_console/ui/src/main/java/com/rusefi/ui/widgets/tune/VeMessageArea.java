@@ -74,11 +74,27 @@ final class VeMessageArea extends JComponent {
      * {@link #setKeepsHeight} never fewer than it took before at this width.
      */
     int shownLines() {
+        return lines(getWidth() - getInsets().left - getInsets().right, !givesWay);
+    }
+
+    /** The height at this width, with the lines kept free or with those the text takes now. */
+    int heightAt(int width, boolean kept) {
+        Insets insets = getInsets();
+        return lines(width - insets.left - insets.right, kept) * getFontMetrics(getFont()).getHeight() + insets.top
+            + insets.bottom;
+    }
+
+    /** The height of the lines it always keeps. */
+    int leastHeight() {
+        Insets insets = getInsets();
+        return lines * getFontMetrics(getFont()).getHeight() + insets.top + insets.bottom;
+    }
+
+    private int lines(int width, boolean kept) {
         Font font = getFont();
-        int width = getWidth() - getInsets().left - getInsets().right;
         int needed = font == null || width <= 0 || text.isEmpty() ? lines
             : Math.max(lines, wrapped(getFontMetrics(font), width).size());
-        if (!keepsHeight || width <= 0) {
+        if (!keepsHeight || !kept || width <= 0) {
             return needed;
         }
         if (font != null && !reserveText.isEmpty()) {
@@ -109,6 +125,20 @@ final class VeMessageArea extends JComponent {
 
     /** See {@link #setKeepsHeight}. */
     private boolean keepsHeight;
+    /** See {@link #setGivesWay}. */
+    private boolean givesWay;
+
+    /**
+     * [tag:ve_few_rows] The space keeps no line free although {@link #setKeepsHeight} asks for it: what it shows needs
+     * the room of an empty line more. The text itself stays whole.
+     */
+    void setGivesWay(boolean givesWay) {
+        if (this.givesWay != givesWay) {
+            this.givesWay = givesWay;
+            revalidate();
+        }
+    }
+
     /**
      * The most lines the text took at each width: per width, because the pane's layout also asks the height at the
      * widths of the arrangements it does not pick, and that must not start the present width again.
@@ -144,10 +174,14 @@ final class VeMessageArea extends JComponent {
         revalidate();
     }
 
-    /** The text in this style and size against the label font, also after a change of the look. */
+    /**
+     * The text in this style and size against the label font, also after a change of the look. The lines it took in
+     * another size say nothing about this one ([tag:ve_grown_column]).
+     */
     void setTextStyle(int style, float scale) {
         fontStyle = style;
         fontScale = scale;
+        grown.clear();
         updateUI();
     }
 
@@ -379,8 +413,34 @@ final class VeMessageArea extends JComponent {
         int y = insets.top;
         for (String line : wrapped(metrics, width)) {
             stamp.setText(line);
-            painter.paintComponent(g, stamp, this, insets.left, y, width, metrics.getHeight());
+            double fit = drawnFit(g, metrics, line, width);
+            if (fit == 1) {
+                painter.paintComponent(g, stamp, this, insets.left, y, width, metrics.getHeight());
+            } else {
+                Graphics2D narrower = (Graphics2D) g.create();
+                try {
+                    narrower.translate(insets.left, y);
+                    narrower.scale(fit, 1);
+                    painter.paintComponent(narrower, stamp, this, 0, 0, (int) Math.ceil(width / fit),
+                        metrics.getHeight());
+                } finally {
+                    narrower.dispose();
+                }
+            }
             y += metrics.getHeight();
         }
+    }
+
+    /**
+     * [tag:ve_drawn_width] How much narrower a line has to be drawn to keep its last letters: on a display at 125 % to
+     * 200 % Java draws it up to a tenth wider than it measures at 100 %, where the lines are broken. 1 where it fits,
+     * always so at 100 %.
+     */
+    private static double drawnFit(Graphics g, FontMetrics metrics, String line, int width) {
+        java.awt.font.FontRenderContext measured = metrics.getFontRenderContext();
+        double drawn = metrics.getFont().getStringBounds(line, new java.awt.font.FontRenderContext(
+            ((Graphics2D) g).getTransform(), measured.getAntiAliasingHint(), measured.getFractionalMetricsHint()))
+            .getWidth();
+        return drawn > width && metrics.stringWidth(line) <= width ? width / drawn : 1;
     }
 }

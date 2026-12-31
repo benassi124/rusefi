@@ -169,6 +169,10 @@ public class VeCellTargetTest {
                 }
             }
             assertFalse(VeCellTarget.TIP.isEmpty(), "the box explains its marks");
+            // [tag:ve_locked_fit] The line of a locked cell names no change to come and no data share.
+            String tip = new VeCellTarget().getToolTipText();
+            assertTrue(VeHoverTextTest.read(tip).endsWith(" On a locked cell it says how far off it reads and the VE "
+                + "that would fit."), tip);
         });
     }
 
@@ -291,6 +295,42 @@ public class VeCellTargetTest {
                         assertTrue(tightSeen && roomySeen, "both arrangements were checked");
                     }
                 }
+            });
+        }
+    }
+
+    /**
+     * As low as the column beside the table on a low screen shows it, the cell keeps its least height and its own line
+     * gives way, so that no words are drawn over the cell; with the room for it the line is there.
+     */
+    @Test
+    public void noWordsAreDrawnOverTheLowestBox() throws Exception {
+        for (int size : new int[]{12, 15, 18}) {
+            VeTestFonts.inTheConsole(false, size, () -> {
+                VeCellTarget box = new VeCellTarget();
+                box.setCompact(true);
+                box.show(done(""));
+                int least = Math.round(VeCockpit.MIN_TARGET_HEIGHT * VeCellTarget.unit()
+                    * (float) VeCockpit.SIDE_TARGET_SHARE);
+                boolean lineSeen = false;
+                for (int height = least; height <= 2 * least; height += 2) {
+                    box.setSize(Math.round(300 * VeCellTarget.unit()), height);
+                    paint(box, 1);
+                    String at = size + " px, " + height + " high";
+                    Rectangle cell = box.boxesForUnitTest().get(0);
+                    List<Rectangle> words = new java.util.ArrayList<>(box.statesForUnitTest());
+                    words.addAll(box.detailsForUnitTest());
+                    words.addAll(box.statusesForUnitTest());
+                    for (Rectangle line : words) {
+                        assertFalse(line.intersects(cell), at + ": " + line + " over " + cell);
+                    }
+                    assertEquals(java.util.Collections.singletonList(VeCockpit.DONE), box.statusTextsForUnitTest(), at);
+                    Rectangle status = box.statusesForUnitTest().get(0);
+                    assertTrue(status.y + status.height <= height + 1, at + ": " + status);
+                    assertTrue(!lineSeen || !box.detailsForUnitTest().isEmpty(), at + ": the line stays once there");
+                    lineSeen |= !box.detailsForUnitTest().isEmpty();
+                }
+                assertTrue(lineSeen, size + " px");
             });
         }
     }

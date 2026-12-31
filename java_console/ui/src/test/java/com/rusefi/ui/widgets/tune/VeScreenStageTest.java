@@ -11,14 +11,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class VeScreenStageTest {
     /**
-     * [tag:ve_cell_marks] A cell that is Touched and Done shows only the Done badge, yet the legend counts it as
-     * Touched: the legend's tooltip says so, and ends with a full stop.
+     * [tag:ve_one_mark] A cell shows one of Just written, Done, Changed and Touched: every one of their tooltips in the
+     * legend says what shows in place of the others, and what each counts.
      */
     @Test
-    void theTouchedTipSaysADoneCellShowsOnlyTheDoneBadgeAndStillCounts() {
-        String tip = VeTableView.TOUCHED_TIP;
-        assertTrue(tip.endsWith(" A cell that is also Done shows only the Done badge and still counts here."), tip);
-        assertTrue(tip.contains("Done is this session's own judgement of its data. "), tip);
+    void theTipsOfTheMarksSayThatACellShowsOneOfThem() {
+        String touched = VeTableView.TOUCHED_TIP;
+        assertTrue(touched.endsWith(" A cell that is done, or that changed since Start, shows that mark instead and does "
+            + "not count here."), touched);
+        assertTrue(touched.contains("Done is this session's own judgement of its data. "), touched);
+        assertEquals("Changed: a thin dotted frame, on a cell whose fuel changed since Start. A cell that is done shows "
+            + "its done mark instead and still counts as changed; in the Change % view the colour shows it",
+            VeTableView.CHANGED_TIP);
+        assertEquals("Just written to the ECU: a solid frame that fades. Then the cell shows whether it is done or changed "
+            + "since Start", VeTableView.markTip(VeTableCells.Mark.WRITTEN));
+    }
+
+    /** [tag:ve_one_mark] The question names the cells that show no corner only when there are some. */
+    @Test
+    void theClearQuestionSaysThatCellsWithoutACornerCountToo() {
+        assertEquals("Clear the touched marks of 3 cells in the Rear table? The VE stays as it is.",
+            VeTableView.clearQuestion(3, 3, "Rear"));
+        assertEquals("Clear the touched marks of 3 cells in the Rear and Front tables? Cells that are done or changed "
+            + "since Start show no corner and count here too. The VE stays as it is.",
+            VeTableView.clearQuestion(3, 1, "Rear and Front"));
     }
 
     /** [tag:ve_cell_marks] screen-7: the tables' context menu names what its items clear. */

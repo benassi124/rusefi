@@ -37,6 +37,9 @@ import java.util.Locale;
  * width. Sizes change only with the room, the scale or the theme, never with data. Cells are never edited here;
  * selected cells can be locked. Only changed cells are repainted, and painting only reads what {@link VeTableCells}
  * stored.
+ * <p>
+ * [tag:ve_joint_table] As {@link #joint} it is one grid for both cylinders in the To do view: each cell says with letters
+ * which of them needs work ({@link VeJointNeed}). It is no table of the tune: its index names none.
  */
 final class VeCellGrid extends JPanel {
     /** Full colour of the change view at this many percent, either way. */
@@ -65,11 +68,19 @@ final class VeCellGrid extends JPanel {
     /** After the operator scrolled or moved in the table by hand, the view follows the running point again this late. */
     static final long HAND_SCROLL_MILLIS = 5000;
 
+    /** The table's place in the tune; -1 for the joint table. */
     final int index;
     final String name;
     private final VeTableCells cells;
+    /** The table's cells; the joint table takes the first one's axes and its done look. */
     private final VeTableCells.Table data;
     private final VeAutotune tune;
+    /** [tag:ve_joint_table] The two cylinders of the joint table; null for one cylinder's own table. */
+    @Nullable
+    private final String[] cylinders;
+    /** [tag:ve_joint_table] What each of its cells says, stored rows, and the text for each {@link VeJointNeed#work}. */
+    private final VeJointNeed[][] needs;
+    private final String[] letters;
     private VeTableCells.View view = VeTableCells.View.VE;
     final JTable table;
     private final JScrollPane scroll;
@@ -131,6 +142,12 @@ final class VeCellGrid extends JPanel {
     private VeCellAim aim = VeCellAim.NONE;
     /** The steadied point for the cell target box; the tracer and the outline keep the raw point. */
     private final VeSteadyAim steady = new VeSteadyAim();
+    /** [tag:ve_running_heading] The stored row and column whose headings stand out ({@link #light}); -1 for none. */
+    private int runningRow = -1;
+    private int runningCol = -1;
+    /** Their fonts, in bold: made with the sizes, never while painting. */
+    private Font runningRpmFont;
+    private Font runningLoadFont;
     /** The operator scrolled or moved in the table by hand at {@link #handScrolledAt}. */
     private boolean handScrolled;
     private long handScrolledAt;
@@ -149,12 +166,33 @@ final class VeCellGrid extends JPanel {
      */
     VeCellGrid(VeTableCells cells, int index, String name, Action lock, Action unlock, @Nullable Action clearMarks,
                @Nullable Action clearAllMarks) {
+        this(cells, index, name, null, lock, unlock, clearMarks, clearAllMarks);
+    }
+
+    /**
+     * [tag:ve_joint_table] One grid for the two tables of a tune whose cells are alike, always in the To do view. The
+     * actions act on one table: the caller keeps them off while it shows.
+     */
+    static VeCellGrid joint(VeTableCells cells, String first, String second, Action lock, Action unlock,
+                            Action clearMarks, Action clearAllMarks) {
+        return new VeCellGrid(cells, -1, first + " and " + second, new String[]{first, second}, lock, unlock,
+            clearMarks, clearAllMarks);
+    }
+
+    private VeCellGrid(VeTableCells cells, int index, String name, @Nullable String[] cylinders, Action lock,
+                       Action unlock, @Nullable Action clearMarks, @Nullable Action clearAllMarks) {
         super(new BorderLayout(0, 2));
         this.cells = cells;
         this.index = index;
         this.name = name;
-        data = cells.tables[index];
-        tune = cells.source().tune(index);
+        this.cylinders = cylinders;
+        data = cells.tables[Math.max(0, index)];
+        tune = cells.source().tune(Math.max(0, index));
+        needs = new VeJointNeed[cylinders == null ? 0 : data.rows][data.cols];
+        letters = cylinders == null ? new String[0] : VeJointNeed.letters(cylinders[0], cylinders[1]);
+        if (cylinders != null) {
+            view = VeTableCells.View.TODO;
+        }
         colours = new Color[data.rows][data.cols];
         rpmAxis = VeCellAim.Axis.rpm(tune.ve.x, data.cols);
         loadAxis = VeCellAim.Axis.load(tune.ve.y, data.rows, tune.loadUnit, tune.ve.yRatio);
@@ -174,8 +212,9 @@ final class VeCellGrid extends JPanel {
         table.setIntercellSpacing(new Dimension(1, 1));
         table.getAccessibleContext().setAccessibleName(name + " VE table");
         table.getAccessibleContext().setAccessibleDescription("Columns are RPM, rows are load in "
-            + (tune.loadUnit.isEmpty() ? "the table's units" : tune.loadUnit) + ". Arrows move, L locks or unlocks "
-            + "the selected cells, Tab leaves the table.");
+            + (tune.loadUnit.isEmpty() ? "the table's units" : tune.loadUnit) + (cylinders != null
+            ? ". A letter names the cylinder that still needs work. Arrows move, Tab leaves the table."
+            : ". Arrows move, L locks or unlocks the selected cells, Tab leaves the table."));
         // Tab leaves the table; arrows move inside it.
         table.setFocusTraversalKeys(KeyboardFocusManager.FORWARD_TRAVERSAL_KEYS, new HashSet<>(Arrays.asList(
             KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), KeyStroke.getKeyStroke(KeyEvent.VK_TAB, KeyEvent.CTRL_DOWN_MASK))));
@@ -231,9 +270,14 @@ final class VeCellGrid extends JPanel {
         });
         // Scrolled sideways, a column partly under the load axis or past the right edge shows no number: a cut one
         // would read as another value, such as 750 for 1750.
-        TableCellRenderer headers = (t, value, selected, focus, row, column) -> table.getTableHeader()
-            .getDefaultRenderer().getTableCellRendererComponent(t, shownWhole(column) ? value : " ", selected, focus,
-                row, column);
+        TableCellRenderer headers = (t, value, selected, focus, row, column) -> {
+            Component heading = table.getTableHeader().getDefaultRenderer()
+                .getTableCellRendererComponent(t, shownWhole(column) ? value : " ", selected, focus, row, column);
+            if (column - 1 == runningCol) {
+                running(heading, runningRpmFont);
+            }
+            return heading;
+        };
         for (int col = 1; col <= data.cols; col++) {
             table.getColumnModel().getColumn(col).setHeaderRenderer(headers);
         }
@@ -284,26 +328,26 @@ final class VeCellGrid extends JPanel {
         band = VeCellMarks.band(unit);
         int pad = UIScale.scale(PADDING);
         axisPadding = BorderFactory.createEmptyBorder(0, pad / 3, 0, pad);
-        normalDigits = digitHeight(base);
-        normalHanging = hanging(base);
+        normalDigits = digitHeight(base, DIGIT);
+        normalHanging = hanging(base, DIGITS);
         int spacing = table.getIntercellSpacing().height;
         minRow = Math.max(values.getHeight() + 2, band + normalDigits + normalHanging + edge + spacing);
         JTableHeader header = table.getTableHeader();
         FontMetrics labels = header.getFontMetrics(header.getFont());
-        int rpm = 0;
+        String[] rpmText = new String[data.cols];
         for (int col = 0; col < data.cols; col++) {
-            rpm = Math.max(rpm, labels.stringWidth(table.getModel().getColumnName(col + 1)));
+            rpmText[col] = table.getModel().getColumnName(col + 1);
         }
+        int rpm = widest(labels, rpmText);
         widest = Math.max(values.stringWidth(WIDEST), values.stringWidth(WIDEST_CHANGE));
         // The label lays the value out by its advance; the digit's own room at its right may reach into the edge.
         minColumn = Math.max(widest + 2 * edge - rightBearing(base), rpm + pad) + table.getIntercellSpacing().width;
-        int load = 0;
-        for (String text : loadText) {
-            load = Math.max(load, values.stringWidth(text));
-        }
+        int load = widest(values, loadText);
         Component corner = header.getDefaultRenderer().getTableCellRendererComponent(table, corner(), false, false,
             -1, 0);
         axisColumn = Math.max(load + 2 * pad, corner.getPreferredSize().width + 2);
+        Insets heading = ((JComponent) corner).getInsets();
+        runningRpmFont = boldWithin(header.getFont(), minColumn - heading.left - heading.right, rpmText);
         TableColumn axis = table.getColumnModel().getColumn(0);
         axis.setMinWidth(0);
         axis.setMaxWidth(axisColumn);
@@ -321,13 +365,34 @@ final class VeCellGrid extends JPanel {
         fitFont(minColumn - table.getIntercellSpacing().width, table.getRowHeight() - spacing);
     }
 
+    private static int widest(FontMetrics metrics, String[] texts) {
+        int widest = 0;
+        for (String text : texts) {
+            widest = Math.max(widest, metrics.stringWidth(text));
+        }
+        return widest;
+    }
+
+    /** This font in bold, a little smaller where the widest of the texts would leave the room its plain form fits. */
+    private Font boldWithin(Font plain, int room, String[] texts) {
+        Font bold = plain.deriveFont(Font.BOLD);
+        while (bold.getSize2D() > 1 && widest(table.getFontMetrics(bold), texts) > room) {
+            bold = bold.deriveFont(bold.getSize2D() - 0.5f);
+        }
+        return bold;
+    }
+
+    /** The digits measured for their height, and those that may hang below the baseline. */
+    private static final String DIGIT = "8";
+    private static final String DIGITS = "3459";
+
     /**
-     * The height of the digits above their baseline in this font: that of the outline, or of the pixels drawn where the
-     * font's hinting makes them a row taller.
+     * The height of the digits (or the letters) above their baseline in this font: that of the outline, or of the pixels
+     * drawn where the font's hinting makes them a row taller.
      */
-    private int digitHeight(Font font) {
+    private int digitHeight(Font font, String text) {
         java.awt.font.FontRenderContext context = table.getFontMetrics(font).getFontRenderContext();
-        java.awt.font.GlyphVector digit = font.createGlyphVector(context, "8");
+        java.awt.font.GlyphVector digit = font.createGlyphVector(context, text);
         return Math.max((int) Math.ceil(-digit.getVisualBounds().getY()), -digit.getPixelBounds(context, 0, 0).y);
     }
 
@@ -335,9 +400,9 @@ final class VeCellGrid extends JPanel {
      * The room below the baseline that a font with old-style digits needs, whose 3, 4, 5, 7 and 9 hang there: the
      * frames keep clear of it too. None in a font whose digits stand on the baseline, a round foot's pixel aside.
      */
-    private int hanging(Font font) {
+    private int hanging(Font font, String text) {
         java.awt.font.FontRenderContext context = table.getFontMetrics(font).getFontRenderContext();
-        java.awt.geom.Rectangle2D ink = font.createGlyphVector(context, "3459").getVisualBounds();
+        java.awt.geom.Rectangle2D ink = font.createGlyphVector(context, text).getVisualBounds();
         return ink.getMaxY() > HANGING_SHARE * ink.getHeight() ? (int) Math.ceil(ink.getMaxY()) : 0;
     }
 
@@ -465,17 +530,24 @@ final class VeCellGrid extends JPanel {
             font = size == normal ? base : base.deriveFont(size);
             metrics = table.getFontMetrics(font);
         }
-        int digits = digitHeight(font);
+        int digits = digitHeight(font, DIGIT);
         // Where a centred value's digits would be, and how far down it moves to clear the band.
         int centred = cellHeight / 2 - metrics.getHeight() / 2 + metrics.getAscent();
-        int hangs = hanging(font);
+        int hangs = hanging(font, DIGITS);
         int down = Math.min(above + digits - centred, cellHeight - edge - hangs - centred);
         // Up only for digits that hang below the baseline.
         int up = hangs == 0 ? 0 : Math.max(0, -down);
         down = Math.max(0, down);
         int right = Math.max(0, edge - rightBearing(font));
         Border next = BorderFactory.createEmptyBorder(2 * down, edge, 2 * up, right);
-        if (cellFont != null && cellFont.getSize2D() == size && padding != null
+        if (cylinders != null) {
+            // [tag:ve_joint_table] The letters are as large as the values, bold and in the middle: no mark is above them.
+            font = boldWithin(font, cellWidth - 2 * edge, letters);
+            digits = digitHeight(font, letters[3]);
+            hangs = hanging(font, letters[3]);
+            next = BorderFactory.createEmptyBorder(0, edge, 0, edge);
+        }
+        if (font.equals(cellFont) && look == size / normal && padding != null
             && padding.getBorderInsets(table).equals(next.getBorderInsets(table))) {
             return;
         }
@@ -487,15 +559,15 @@ final class VeCellGrid extends JPanel {
         look = size / normal;
         // The load axis grows with the values as far as its column allows.
         float axisSize = size;
-        int load = 0;
-        for (String text : loadText) {
-            load = Math.max(load, metrics.stringWidth(text));
-        }
+        int load = widest(metrics, loadText);
         int axisRoom = axisColumn - 2 * UIScale.scale(PADDING);
         if (load > axisRoom) {
             axisSize = Math.max(normal, (float) Math.floor(size * axisRoom / (double) load));
         }
         axisFont = axisSize == normal ? base : base.deriveFont(axisSize);
+        Insets heading = axisPadding.getBorderInsets(table);
+        runningLoadFont = boldWithin(axisFont, axisColumn - table.getIntercellSpacing().width - heading.left
+            - heading.right, loadText);
         // The running point: the outline of the fed cells at least two lines wide, the ring at least
         // RING_SHARE of the row; all strokes made here, none while painting.
         float k = strokeScale();
@@ -575,15 +647,12 @@ final class VeCellGrid extends JPanel {
         }
     }
 
-    /** Cells whose fuel changed since Start: they carry the thin frame. */
+    /** Cells whose fuel changed since Start: they carry the thin frame, or the mark that shows in its place. */
     int changedCount() {
-        if (!data.sinceStart) {
-            return 0;
-        }
         int count = 0;
         for (int row = 0; row < data.rows; row++) {
             for (int col = 0; col < data.cols; col++) {
-                if (Math.abs(data.change[row][col]) >= 0.05) {
+                if (data.changed(row, col)) {
                     count++;
                 }
             }
@@ -598,7 +667,7 @@ final class VeCellGrid extends JPanel {
 
     /** The text of a stored cell in the view shown, as the table shows it. */
     String cellText(int row, int col) {
-        return data.text(view, row, col);
+        return cylinders != null ? letters[needs[row][col].work] : data.text(view, row, col);
     }
 
     /** The cell target box's value: that of the view shown, and in the To do view the AFR error view's. */
@@ -612,9 +681,14 @@ final class VeCellGrid extends JPanel {
             data.inBand[row][col]) : cellColour(row, col);
     }
 
-    /** One cell changed: its colour is taken again and only it is repainted. */
+    /** One cell changed: its colour is taken again and only it is repainted; a joint one only when it reads differently. */
     void cellChanged(int row, int col) {
+        VeJointNeed need = cylinders == null ? null : needs[row][col];
+        Color colour = colours[row][col];
         colours[row][col] = colourOf(row, col);
+        if (cylinders != null && need == needs[row][col] && colour.equals(colours[row][col])) {
+            return;
+        }
         table.repaint(table.getCellRect(data.rows - 1 - row, col + 1, true));
     }
 
@@ -630,14 +704,17 @@ final class VeCellGrid extends JPanel {
     /** How strongly the To do view fills a done cell, and one with data to add to, over the plain cell colour. */
     private static final double DONE_FILL = 0.3;
     private static final double DATA_FILL = 0.25;
+    /** [tag:ve_joint_table] The AFR error in percent whose colour a smaller one takes in the joint table. */
+    private static final double JOINT_STILL_OFF_LEAST = 3;
 
     /**
      * [tag:ve_cell_need] A cell's colour in the To do view: green for done, the AFR error's for a cell still off, light
-     * for one with data, plain for the rest. Each look also has a sign that is no colour.
+     * for one with data, plain for the rest. A cylinder's own table has a sign beside each that is no colour; the joint
+     * table has the letters alone, which a cell still off and one to ride more share ([tag:ve_joint_table]).
      * @param error the cell's AFR error in percent
      */
-    static Color toDoColour(VeCellNeed need, double error) {
-        switch (need.look) {
+    static Color toDoColour(VeCellNeed.Look look, double error) {
+        switch (look) {
             case DONE:
                 return CalibrationColorPalette.mix(CalibrationColorPalette.middle(), VeCellMarks.done(), DONE_FILL);
             case STILL_OFF:
@@ -654,10 +731,28 @@ final class VeCellGrid extends JPanel {
         return CalibrationColorPalette.mix(CalibrationColorPalette.middle(), dataColour(), DATA_FILL);
     }
 
-    /** A stored cell's colour in the view shown. */
+    /** [tag:ve_joint_table] Cells of the joint table with this look, each once. */
+    int count(VeCellNeed.Look look) {
+        int count = 0;
+        for (VeJointNeed[] row : needs) {
+            for (VeJointNeed need : row) {
+                count += need.look == look ? 1 : 0;
+            }
+        }
+        return count;
+    }
+
+    /** A stored cell's colour in the view shown; the joint table takes what the cell says with it. */
     private Color colourOf(int row, int col) {
+        if (cylinders != null) {
+            VeJointNeed need = cells.joint(row, col);
+            needs[row][col] = need;
+            double error = cells.tables[need.further].error[row][col];
+            // No number stands in the cell: the least strength at which it does not look like one to ride more.
+            return toDoColour(need.look, Math.copySign(Math.max(JOINT_STILL_OFF_LEAST, Math.abs(error)), error));
+        }
         if (view == VeTableCells.View.TODO) {
-            return toDoColour(data.need[row][col], data.error[row][col]);
+            return toDoColour(data.need[row][col].look, data.error[row][col]);
         }
         return colour(view, data.value(view, row, col), data.veMin, data.veMax, data.inBand[row][col]);
     }
@@ -785,7 +880,9 @@ final class VeCellGrid extends JPanel {
                 area.subtract(new Area(new Rectangle(ink.left - 1, ink.top - 1, ink.right - ink.left + 2,
                     digitAscent + 2)));
             }
-            VeCellMarks.cutOut(area, data, cell[0], cell[1], r.width, r.height, ink, unit);
+            if (cylinders == null || needs[cell[0]][cell[1]].look == VeCellNeed.Look.DONE) {
+                VeCellMarks.cutOut(area, data, cell[0], cell[1], r.width, r.height, ink, unit);
+            }
             area.transform(AffineTransform.getTranslateInstance(r.x, r.y));
             g.setColor(CalibrationColorPalette.foreground(colours[cell[0]][cell[1]]));
             g.fill(area);
@@ -855,6 +952,60 @@ final class VeCellGrid extends JPanel {
     /** The steadied aim the cell target box shows; {@link VeCellAim#NONE} without a point. */
     VeCellAim steadyAim() {
         return steady.aim();
+    }
+
+    /** [tag:ve_running_heading] The blue under the headings of the running cell: the theme's accent, as on Start. */
+    static Color runningColour() {
+        return CalibrationColorPalette.selection();
+    }
+
+    /**
+     * [tag:ve_running_heading] The RPM and the load heading of the cell the box names ({@link #steadyAim}) stand out,
+     * white and bold on the accent blue; none with {@link VeCellAim#NONE}. Only a heading that changes is repainted.
+     */
+    void light(VeCellAim aim) {
+        int row = aim.hasPoint() ? aim.row() : -1;
+        int col = aim.hasPoint() ? aim.column() : -1;
+        if (row != runningRow) {
+            repaintLoad(runningRow);
+            repaintLoad(row);
+            runningRow = row;
+        }
+        if (col != runningCol) {
+            repaintRpm(runningCol);
+            repaintRpm(col);
+            runningCol = col;
+        }
+    }
+
+    private void repaintLoad(int row) {
+        if (row >= 0) {
+            Rectangle cell = table.getCellRect(data.rows - 1 - row, 0, true);
+            table.repaint(cell);
+            int left = table.getVisibleRect().x;
+            if (left > 0) {
+                // Scrolled sideways the load axis shows at the left edge.
+                table.repaint(left, cell.y, cell.width, cell.height);
+            }
+        }
+    }
+
+    private void repaintRpm(int col) {
+        if (col >= 0) {
+            table.getTableHeader().repaint(table.getTableHeader().getHeaderRect(col + 1));
+        }
+    }
+
+    /** The heading of the running cell: white on {@link #runningColour}. */
+    private static void running(Component heading, Font font) {
+        heading.setBackground(runningColour());
+        heading.setForeground(Color.WHITE); // [tag:fixed_color] text on the accent blue, as on Start in both themes
+        heading.setFont(font);
+    }
+
+    /** The stored row and column whose headings stand out, -1 for none, for tests. */
+    int[] runningForUnitTest() {
+        return new int[]{runningRow, runningCol};
     }
 
     /** Where the cell target box draws its crosshair from ({@link VeSteadyAim#drawn}); null without a point. */
@@ -1088,12 +1239,12 @@ final class VeCellGrid extends JPanel {
     /** The box of a shown cell's value without a margin, in table coordinates, for tests. */
     /**
      * [tag:ve_fill_mark] Where a shown cell's status shape or fill mark is drawn, in the top left corner; empty for a
-     * cell without one or with too little room to paint it.
+     * cell without one, such as a done one, or with too little room to paint it.
      */
     private Rectangle markBox(int shownRow, int column) {
         int row = data.rows - 1 - shownRow;
         int col = column - 1;
-        if (col < 0 || data.marks[row][col] == 0 && !data.builds[row][col] && !(data.fill[row][col] > 0)) {
+        if (col < 0 || cylinders != null || !VeCellMarks.hasShape(data, row, col)) {
             return new Rectangle();
         }
         Renderer renderer = (Renderer) table.prepareRenderer(table.getCellRenderer(shownRow, column), shownRow,
@@ -1130,19 +1281,44 @@ final class VeCellGrid extends JPanel {
         return new VeCellMarks.Ink(ink.left, ink.top, ink.right);
     }
 
-    /** The plain sentence of a shown cell, then its numbers; the axis column names its load. */
+    /**
+     * The plain sentence of a shown cell, then its numbers; the axis column names its load. In the joint table both
+     * cylinders', one after the other.
+     */
     String describe(int shownRow, int column, String separator) {
         int row = data.rows - 1 - shownRow;
         if (column == 0) {
             return "Load " + loadText[row] + (tune.loadUnit.isEmpty() ? "" : " " + tune.loadUnit);
         }
-        String lead = view == VeTableCells.View.TODO ? data.need[row][column - 1].lead(tune) : null;
-        if (lead != null && data.need[row][column - 1].why == VeCellNeed.Why.TABLE_NOT_CHOSEN) {
+        return cylinders == null ? describe(index, row, column - 1, separator)
+            : cylinders[0] + " - " + describe(0, row, column - 1, separator) + separator
+            + cylinders[1] + " - " + describe(1, row, column - 1, separator);
+    }
+
+    private String describe(int table, int row, int col, String separator) {
+        VeCellNeed need = cells.tables[table].need[row][col];
+        String lead = view == VeTableCells.View.TODO ? need.lead(cells.source().tune(table)) : null;
+        if (lead != null && need.why == VeCellNeed.Why.TABLE_NOT_CHOSEN) {
             // [tag:ve_cell_need] The cell's own sentence names an update that does not come.
-            return lead + separator + cells.place(index, row, column - 1) + ".";
+            return lead + separator + cells.place(table, row, col) + ".";
         }
-        return (lead == null ? "" : lead + " ") + cells.sentence(index, row, column - 1) + separator
-            + cells.numbers(index, row, column - 1);
+        return (lead == null ? "" : lead + " ") + cells.sentence(table, row, col) + separator
+            + cells.numbers(table, row, col);
+    }
+
+    /** The width at 100 % at which a hover text wraps, so that all of it stays on a laptop's screen. */
+    private static final int HOVER_WIDTH = 520;
+
+    /** These lines as a tooltip; one with a longer line wraps, any other is only as wide as its longest line. */
+    private String hoverText(String lines) {
+        int width = Math.round(HOVER_WIDTH * VeCellTarget.unit());
+        Font font = UIManager.getFont("ToolTip.font");
+        FontMetrics metrics = table.getFontMetrics(font != null ? font : table.getFont());
+        boolean wraps = Arrays.stream(lines.split("\n")).anyMatch(line -> metrics.stringWidth(line) > width);
+        String html = lines.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace(" %", "&nbsp;%")
+            .replace("\n", "<br>");
+        // Without a unit the width is in pixels; Swing takes 1.3 of them for a "px".
+        return "<html>" + (wraps ? "<div style='width:" + width + "'>" + html + "</div>" : html) + "</html>";
     }
 
     private final class Grid extends JTable {
@@ -1224,7 +1400,7 @@ final class VeCellGrid extends JPanel {
             if (row < 0 || column < 0) {
                 return null;
             }
-            return "<html>" + describe(row, column, "<br>") + "</html>";
+            return hoverText(describe(row, column, "\n"));
         }
 
         @Override
@@ -1290,7 +1466,7 @@ final class VeCellGrid extends JPanel {
         @Override
         public Object getValueAt(int row, int column) {
             int stored = data.rows - 1 - row;
-            return column == 0 ? loadText[stored] : data.text(view, stored, column - 1);
+            return column == 0 ? loadText[stored] : cellText(stored, column - 1);
         }
     }
 
@@ -1301,10 +1477,6 @@ final class VeCellGrid extends JPanel {
         private double written;
         private boolean changed;
 
-        Renderer() {
-            setHorizontalAlignment(SwingConstants.RIGHT);
-        }
-
         @Override
         public Component getTableCellRendererComponent(JTable table, Object value, boolean selected, boolean focus,
                                                        int shownRow, int column) {
@@ -1314,6 +1486,7 @@ final class VeCellGrid extends JPanel {
             col = column - 1;
             written = 0;
             changed = false;
+            setHorizontalAlignment(cylinders != null && column > 0 ? SwingConstants.CENTER : SwingConstants.RIGHT);
             if (column == 0) {
                 if (axisFont != null) {
                     setFont(axisFont);
@@ -1321,17 +1494,14 @@ final class VeCellGrid extends JPanel {
                 setBackground(CalibrationColorPalette.axisBackground());
                 setForeground(CalibrationColorPalette.axisForeground());
                 setBorder(axisPadding);
+                if (row == runningRow) {
+                    running(this, runningLoadFont);
+                }
                 return this;
             }
-            // A cell without a value in this view (no data yet) shows no empty frame either.
-            // [tag:ve_cell_need] The To do view leaves numbers out: a cell keeps its frames where the AFR error view
-            // has a value.
-            boolean shown = !data.text(view == VeTableCells.View.TODO ? VeTableCells.View.ERROR : view, row, col)
-                .isEmpty();
-            written = shown ? cells.written(index, row, col) : 0;
-            // In the Change % view the colour already says it: no dotted frame on every coloured cell.
-            changed = shown && data.sinceStart && view != VeTableCells.View.CHANGE
-                && Math.abs(data.change[row][col]) >= 0.05;
+            if (cylinders == null) {
+                frames();
+            }
             if (cellFont != null) {
                 setFont(cellFont);
             }
@@ -1351,13 +1521,35 @@ final class VeCellGrid extends JPanel {
             return this;
         }
 
+        /** The frames of a just written and of a changed cell; the joint table has none. */
+        private void frames() {
+            // A cell without a value in this view (no data yet) shows no empty frame either.
+            // [tag:ve_cell_need] The To do view leaves numbers out: there every cell with data is filled and keeps them.
+            boolean toDo = view == VeTableCells.View.TODO;
+            boolean shown = toDo ? data.need[row][col].look != VeCellNeed.Look.NO_DATA
+                : !data.text(view, row, col).isEmpty();
+            if (toDo || view == VeTableCells.View.ERROR) {
+                // [tag:ve_one_mark] A cell the tab changed has no corner, so in the views of what is left to do it shows
+                // its frame also without a value: while few readings came since, or once an edit next door cleared them.
+                shown |= data.changed(row, col);
+            }
+            written = shown ? cells.written(index, row, col) : 0;
+            // In the Change % view the colour already says it: no dotted frame on every coloured cell.
+            changed = shown && view != VeTableCells.View.CHANGE && data.changed(row, col);
+        }
+
         @Override
         protected void paintComponent(Graphics g) {
             super.paintComponent(g);
-            if (col >= 0) {
-                if (view == VeTableCells.View.TODO && data.need[row][col].look == VeCellNeed.Look.CANNOT) {
-                    VeCellMarks.hatch((Graphics2D) g, getWidth(), getHeight(), getForeground(), unit);
-                }
+            if (col < 0) {
+                return;
+            }
+            VeCellNeed.Look look = cylinders != null ? needs[row][col].look : data.need[row][col].look;
+            if (view == VeTableCells.View.TODO && look == VeCellNeed.Look.CANNOT) {
+                VeCellMarks.hatch((Graphics2D) g, getWidth(), getHeight(), getForeground(), unit);
+            }
+            // [tag:ve_joint_table] Where both are done, the first one's marks are the done look and nothing else.
+            if (cylinders == null || look == VeCellNeed.Look.DONE) {
                 VeCellMarks.paint((Graphics2D) g, data, row, col, changed, written, getWidth(), getHeight(),
                     ink(getText(), getWidth(), getHeight()), getForeground(), getBackground(), unit);
             }
@@ -1370,8 +1562,9 @@ final class VeCellGrid extends JPanel {
             }
             Insets insets = getInsets();
             FontMetrics metrics = getFontMetrics(getFont());
-            int right = width - insets.right;
-            return ink.set(right - metrics.stringWidth(text), baseline(insets, height, metrics) - digitAscent, right);
+            int wide = metrics.stringWidth(text);
+            int right = cylinders != null ? (width + wide) / 2 : width - insets.right;
+            return ink.set(right - wide, baseline(insets, height, metrics) - digitAscent, right);
         }
 
         @Override
@@ -1383,6 +1576,9 @@ final class VeCellGrid extends JPanel {
                         if (col < 0) {
                             return row < 0 ? null : "Load " + loadText[row];
                         }
+                        if (cylinders != null) {
+                            return needs[row][col].words(cylinders[0], cylinders[1]);
+                        }
                         boolean toDo = view == VeTableCells.View.TODO;
                         StringBuilder text = new StringBuilder(data.text(view, row, col));
                         if (toDo) {
@@ -1391,9 +1587,12 @@ final class VeCellGrid extends JPanel {
                         }
                         for (VeTableCells.Mark mark : VeTableCells.Mark.values()) {
                             if (mark != VeTableCells.Mark.WRITTEN && !(toDo && mark == VeTableCells.Mark.DONE)
-                                && data.has(row, col, mark)) {
-                                text.append(", ").append(mark.label);
+                                && (mark == VeTableCells.Mark.TOUCHED ? data.corner(row, col) : data.has(row, col, mark))) {
+                                text.append(text.length() == 0 ? "" : ", ").append(mark.label);
                             }
+                        }
+                        if (changed && !data.has(row, col, VeTableCells.Mark.DONE)) {
+                            text.append(text.length() == 0 ? "" : ", ").append(VeTableView.CHANGED);
                         }
                         return text.toString();
                     }

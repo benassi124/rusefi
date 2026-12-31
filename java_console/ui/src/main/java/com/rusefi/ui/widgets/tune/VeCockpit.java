@@ -6,6 +6,7 @@ import javax.swing.*;
 import java.awt.*;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntPredicate;
 
 /**
  * The dyno cockpit of the VE Autotune pane: RPM and load large, one card per cylinder ({@link VeStatusStrip}), the cell
@@ -25,9 +26,26 @@ final class VeCockpit extends JPanel {
      * cards at full width, keep the lines every problem needs; in a narrower pane the table needs that height more.
      */
     static final int STRIP_WHOLE_FROM = 700;
+    /**
+     * [tag:ve_grown_column] On a larger pane the column's width and every word, number and space in it grow together
+     * in steps of a tenth, so that the live numbers read from further away: from {@link #GROWS_FROM} plus a
+     * {@link #GROWN_STEP} of pane height at 100 % on, one more step each, up to {@link #GROWN_MOST} tenths. The size
+     * follows from the pane's size, the console's font, the tables' columns and whether the Settings are open, never
+     * from the data shown, so nothing changes size by itself while the engine runs. The table and the open Settings come
+     * first: whatever the table shows beside the usual column it shows beside a grown one ({@link #growFor}), and while
+     * the Settings are open the column has its usual size.
+     */
+    static final int GROWS_FROM = 700;
+    static final int GROWN_STEP = 60;
+    static final int GROWN_MOST = 4;
+    /** The width one step adds to the column at 100 %: less than a tenth, as the words have room to spare there. */
+    static final int GROWN_WIDTH = 25;
     /** The spacing grid at 100 %. */
     static final int SMALL = 4;
     static final int GAP = 8;
+    /** In the strip: the space above the load and above the counts, and the lines the counts take. */
+    private static final int LIVE_GAP = 2;
+    private static final int COUNTS_LINES = 3;
     static final int PAD = 12;
     /**
      * Live numbers against the console's normal font, in the column and in the strip: below the cylinders' AFR
@@ -48,24 +66,34 @@ final class VeCockpit extends JPanel {
     /** With room to spare the column's target box grows up to this height against its width. */
     static final double TALLEST_TARGET = 1.4;
     static final String NO_VALUE = "\u2014";
+    /** The counts and the live numbers' captions against the console's normal font. */
+    static final float COUNTS_SCALE = 0.92f;
 
     final VeStatusStrip cylinders;
     final VeCellTarget target = new VeCellTarget();
     /** Room for five digits: some engines rev past 9 999 rpm. */
     final Tile rpm = new Tile("RPM", "88888");
     final Tile load = new Tile("Load", "888.8");
-    /** Done, changing and collecting cells of the table(s) shown, and those with no data yet. */
+    /** [tag:ve_cell_need] The cells of the table(s) shown, counted by what they still need. */
     final JLabel countsText = new JLabel();
     final VeMessageArea counts = new VeMessageArea(1, 3, countsText);
     /** Separates the counts; never left at the end or the start of a wrapped line. */
     static final String SEPARATOR = "\u00b7";
     /** The largest count the line keeps room for: the cells of a 24 x 16 table. */
     private static final int MOST_CELLS = 384;
+    private static final int[] MOST = new int[VeCellNeed.Look.values().length];
+
+    static {
+        java.util.Arrays.fill(MOST, MOST_CELLS);
+    }
+
     private boolean wide = true;
+    /** [tag:ve_grown_column] The tenths the column is larger by; the strip and the cards over the table never are. */
+    private int tenths;
+    /** The most steps; 0 in a test that asks what the pane shows with the usual column. */
+    int mostGrownForUnitTest = GROWN_MOST;
     /** See {@link #setArrangement}. */
     private boolean side;
-    /** The column's card insets, also while it is a strip. */
-    private Insets columnInsets = new Insets(0, 0, 0, 0);
     /** The width the table leaves for the column; see {@link #setRoom}. */
     private int room = Integer.MAX_VALUE;
     /** The width the strip or the cards over the table have; see {@link #setStripRoom}. */
@@ -80,22 +108,24 @@ final class VeCockpit extends JPanel {
         add(cylinders);
         add(target);
         add(counts);
-        counts.setTextStyle(Font.PLAIN, 0.92f);
         counts.setSeparator(SEPARATOR);
         // [tag:ve_fixed_status_height] The height comes from this text, never from the numbers shown.
         counts.setKeepsHeight(true);
-        counts.setReserveText(countsText(new int[]{MOST_CELLS, MOST_CELLS, MOST_CELLS}, MOST_CELLS));
+        counts.setReserveText(countsText(MOST));
         counts.setFixedToolTip(VeLiveWindow.html(COUNTS_TIP));
         rpm.getAccessibleContext().setAccessibleName("RPM");
         load.getAccessibleContext().setAccessibleName("Load");
         getAccessibleContext().setAccessibleName("Live numbers");
         style();
-        showCounts(null, 0);
+        showCounts(null);
     }
 
-    static final String COUNTS_TIP = "Cells of the table shown, both tables in the Both view: done (within the target), "
-        + "changing (the next update or Apply changes them) and collecting (not enough steady data yet, or just "
-        + "changed and being measured again). No data yet: cells with no steady reading that riding can still fill.";
+    static final String COUNTS_TIP = "Cells of the table shown, both tables in the Both view, by what they still "
+        + "need; where one table stands for both cylinders each cell counts once, Done where both are done. The To "
+        + "do view shows which. Done: close enough to the target to be left alone; Settings says how close. Still "
+        + "off: measured further from the target than that. Ride more: not enough steady data yet, or just changed "
+        + "and being measured again. No data yet: little or no steady data, and riding can still fill it. Cells that "
+        + "cannot be tuned now are not counted here.";
 
     @Override
     public void updateUI() {
@@ -105,8 +135,46 @@ final class VeCockpit extends JPanel {
         }
     }
 
-    private static int px(float size) {
-        return Math.round(size * VeCellTarget.unit());
+    private int px(float size) {
+        return px(size, grown());
+    }
+
+    private static int px(float size, float grown) {
+        return Math.round(size * grown * VeCellTarget.unit());
+    }
+
+    /** [tag:ve_grown_column] How much larger than usual everything in the column is now; 1 for the strip. */
+    float grown() {
+        return grown(wide ? tenths : 0);
+    }
+
+    private static float grown(int tenths) {
+        return (10 + tenths) / 10f;
+    }
+
+    /** The column's width where the table leaves the room, this many tenths larger. */
+    static int widest(int tenths) {
+        return Math.round((WIDTH + tenths * GROWN_WIDTH) * VeCellTarget.unit());
+    }
+
+    /**
+     * [tag:ve_grown_column] Takes the column's size for this pane. A step comes only with its whole width: in less the
+     * larger words would run into each other.
+     * @param paneHeight 0 for the usual size
+     * @param holds whether the table keeps all it has beside a column this wide
+     */
+    void growFor(int paneWidth, int paneHeight, IntPredicate holds) {
+        int next = 0;
+        while (next < mostGrownForUnitTest && wideFor(paneWidth) && paneHeight >= Math.round((GROWS_FROM + (next + 1)
+                * GROWN_STEP) * VeCellTarget.unit()) && holds.test(widest(next + 1))) {
+            next++;
+        }
+        if (tenths != next) {
+            tenths = next;
+            style();
+            revalidate();
+            repaint();
+        }
     }
 
     /**
@@ -116,21 +184,23 @@ final class VeCockpit extends JPanel {
     private void style() {
         if (wide) {
             TuningStyle.styleCard(this, px(PAD), px(PAD));
-            columnInsets = getInsets();
         } else {
             setBorder(BorderFactory.createEmptyBorder());
             setOpaque(false);
         }
         for (Tile tile : new Tile[]{rpm, load}) {
             TuningStyle.styleSection(tile, px(wide ? SMALL : 2), px(GAP));
-            tile.fonts(wide ? LIVE_SCALE : LIVE_SCALE_STRIP);
+            tile.fonts(wide ? LIVE_SCALE : LIVE_SCALE_STRIP, grown());
         }
+        cylinders.setGrown(grown());
+        target.setGrown(grown());
+        counts.setTextStyle(Font.PLAIN, COUNTS_SCALE * grown());
         // Secondary text, but in the text colour: the muted one reads too faintly on the dark theme's card.
         counts.setOwnForeground(TuningStyle.text());
         // The cell's value stays below the cylinders' AFR, the number that matters most.
         Font base = UIManager.getFont("Label.font");
         float size = base != null ? base.getSize2D() : new JLabel().getFont().getSize2D();
-        target.setLargestValueSize(size * (wide ? VeStatusStrip.READING_SCALE
+        target.setLargestValueSize(size * grown() * (wide ? VeStatusStrip.READING_SCALE
             : side ? VeStatusStrip.READING_SCALE_INLINE : VeStatusStrip.READING_SCALE_STRIP));
     }
 
@@ -174,16 +244,58 @@ final class VeCockpit extends JPanel {
         return side;
     }
 
+    /**
+     * [tag:ve_arrangement_choice] A live number's size in the column, or in the strip and the narrow column, whichever
+     * it has now: what picks an arrangement never comes from the one that shows.
+     */
+    private Dimension tile(Tile tile, boolean column) {
+        return column ? tile.size(LIVE_SCALE, grown(tenths), tileInsets(true), captionsBeside())
+            : tile.size(LIVE_SCALE_STRIP, 1, tileInsets(false), true);
+    }
+
+    private Insets tileInsets(boolean column) {
+        return column ? inset(px(SMALL, grown(tenths)), px(GAP, grown(tenths))) : inset(px(2, 1), px(GAP, 1));
+    }
+
+    /** The insets the theme's rounded borders make of these. */
+    private static Insets inset(int vertical, int horizontal) {
+        return com.formdev.flatlaf.util.UIScale.scale(new Insets(vertical, horizontal, vertical, horizontal));
+    }
+
+    /** The width inside the column's card. */
+    private int columnInner() {
+        int pad = px(PAD, grown(tenths));
+        Insets insets = inset(pad, pad);
+        return columnWidth() - insets.left - insets.right;
+    }
+
+    /** Whether both live numbers have their captions beside them in the column. */
+    private boolean captionsBeside() {
+        int gap = px(GAP, grown(tenths));
+        int half = (columnInner() - gap) / 2;
+        Insets insets = tileInsets(true);
+        return rpm.holdsBoth(half, LIVE_SCALE, grown(tenths), insets)
+            && load.holdsBoth(columnInner() - gap - half, LIVE_SCALE, grown(tenths), insets);
+    }
+
     /** The narrow column's width: both live numbers side by side, and room for a readable target box. */
     int sideWidth() {
-        int live = rpm.getPreferredSize().width + px(GAP) + load.getPreferredSize().width;
-        return Math.max(live, px(VeCellTarget.MIN_WIDTH) + px(GAP));
+        int live = tile(rpm, false).width + px(GAP, 1) + tile(load, false).width;
+        return Math.max(live, px(VeCellTarget.MIN_WIDTH, 1) + px(GAP, 1));
     }
 
     /** The narrow column's least height: the live numbers and the counts. */
     int sideFloor() {
-        return Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height) + px(GAP)
-            + counts.getPreferredSize().height;
+        return Math.max(tile(rpm, false).height, tile(load, false).height) + px(GAP, 1)
+            + countsHeight(sideWidth(), 1);
+    }
+
+    /** The height the counts keep at this width: an arrangement is picked by this, not by the lines they take now. */
+    private int countsHeight(int width, float grown) {
+        Font base = VeStatusStrip.Row.base();
+        FontMetrics metrics = counts.getFontMetrics(base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE
+            * grown));
+        return counts.wrapped(countsText(MOST), metrics, width).size() * metrics.getHeight();
     }
 
     /** The strip's height when it holds the cards with their sentence lines, whatever they say now. */
@@ -200,19 +312,24 @@ final class VeCockpit extends JPanel {
      * The least height of the column: the live numbers, every cylinder card and the counts, whole, and with
      * {@code withTarget} (live tuning or a preview collects) a target box of {@link #MIN_TARGET_HEIGHT}. Open Settings
      * give way to it, so the target box stays in the column while the operator changes limits with the engine running
-     * ([tag:ve_cockpit_column_floor]).
+     * ([tag:ve_cockpit_column_floor]). The same whether the column shows or not ([tag:ve_arrangement_choice]).
      */
     int columnFloor(boolean withTarget) {
         ((Arrangement) getLayout()).measureCards();
-        Insets insets = columnInsets;
-        int tiles = Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
-        return insets.top + tiles + px(GAP) + cylinders.getPreferredSize().height + px(GAP)
-            + (withTarget ? px(MIN_TARGET_HEIGHT) + px(GAP) : 0) + counts.getPreferredSize().height + insets.bottom;
+        float grown = grown(tenths);
+        int pad = px(PAD, grown);
+        Insets insets = inset(pad, pad);
+        int gap = px(GAP, grown);
+        int tiles = Math.max(tile(rpm, true).height, tile(load, true).height);
+        return insets.top + tiles + gap + cylinders.columnHeight() + gap
+            + (withTarget ? px(MIN_TARGET_HEIGHT, grown) + gap : 0) + countsHeight(columnInner(), grown)
+            + insets.bottom;
     }
 
     /**
      * The column's width: {@link #WIDTH}, narrower down to {@link #NARROWEST} when the table leaves no more room
-     * ({@link #setRoom}), or wider when two targets side by side need it.
+     * ({@link #setRoom}). [tag:ve_joint_table] The same for one target as for two: a column that two targets make wider
+     * can take the room that shows the second table, which takes the second target away and brings both back.
      */
     int columnWidth() {
         return ((Arrangement) getLayout()).columnWidth();
@@ -235,7 +352,7 @@ final class VeCockpit extends JPanel {
 
     /** Whether a pane of this width shows the cockpit as a column. */
     static boolean wideFor(int paneWidth) {
-        return paneWidth >= px(WIDE_FROM);
+        return paneWidth >= Math.round(WIDE_FROM * VeCellTarget.unit());
     }
 
     /**
@@ -259,27 +376,33 @@ final class VeCockpit extends JPanel {
         return String.format(Locale.ROOT, kpa ? "%.1f" : "%.2f", shown);
     }
 
-    /**
-     * @param cells done, changing and collecting cells; null without tables
-     * @param noData [tag:ve_cell_need] cells with no data yet that riding can fill
-     */
-    void showCounts(@Nullable int[] cells, int noData) {
-        String text = cells == null ? "" : countsText(cells, noData);
+    /** @param cells [tag:ve_cell_need] the cells per {@link VeCellNeed.Look}, by its ordinal; null without tables */
+    void showCounts(@Nullable int[] cells) {
+        String text = cells == null ? "" : countsText(cells);
         if (!text.equals(countsText.getText())) {
             countsText.setText(text);
         }
     }
 
-    /** A count keeps its number on its line; a line breaks only between two counts. */
-    static String countsText(int[] cells, int noData) {
-        return String.format(Locale.ROOT, "Done\u00a0%d %s Changing\u00a0%d %s ", cells[0], SEPARATOR, cells[1],
-            SEPARATOR) + lastCounts(cells[2], noData);
+    /** "Done 35 · Still off 0 · Ride more 34 · No data yet 300". */
+    static String countsText(int[] cells) {
+        return countsText(cells, VeCellNeed.COUNTED.length);
     }
 
-    /** The second line of the counts, the longer one, where they take two. */
-    private static String lastCounts(int collecting, int noData) {
-        return String.format(Locale.ROOT, "Collecting\u00a0%d %s No\u00a0data\u00a0yet\u00a0%d", collecting, SEPARATOR,
-            noData);
+    /** The first two counts, the longest line where the four take three. */
+    private static String firstCounts(int[] cells) {
+        return countsText(cells, 2);
+    }
+
+    /** The first this many of {@link VeCellNeed#COUNTED}. A count keeps its number; a line breaks only between two. */
+    private static String countsText(int[] cells, int count) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            VeCellNeed.Look look = VeCellNeed.COUNTED[i];
+            text.append(i == 0 ? "" : " " + SEPARATOR + " ").append(look.label.replace(' ', VeMessageArea.NO_BREAK))
+                .append(VeMessageArea.NO_BREAK).append(cells[look.ordinal()]);
+        }
+        return text.toString();
     }
 
     String countsForUnitTest() {
@@ -288,13 +411,17 @@ final class VeCockpit extends JPanel {
 
     /** One live number: a small caption, the value large and right aligned in a fixed width, and its unit. */
     static final class Tile extends JPanel {
+        /** [tag:ve_label_spare] Room right of each word, in the gap or the margin there, as on the cylinders' cards. */
+        private static final int SPARE = 6;
         final JLabel caption;
         final JLabel value = new JLabel(NO_VALUE, SwingConstants.TRAILING);
         final JLabel unit = new JLabel();
         /** The widest value it keeps room for, so the digits do not move. */
         private final String widest;
-        /** Caption left of the value; above it when false. */
+        /** Caption left of the value; above it when false: a wide font or a narrow column has no room for both. */
         boolean inline = true;
+        private float grown = 1;
+        private float scale = LIVE_SCALE;
 
         Tile(String caption, String widest) {
             super(null);
@@ -305,14 +432,26 @@ final class VeCockpit extends JPanel {
             add(unit);
         }
 
-        void fonts(float scale) {
-            Font base = UIManager.getFont("Label.font");
-            if (base == null) {
-                base = new JLabel().getFont();
-            }
-            caption.setFont(base.deriveFont(Font.PLAIN, base.getSize2D() * 0.92f));
-            value.setFont(base.deriveFont(Font.BOLD, base.getSize2D() * scale));
-            unit.setFont(base.deriveFont(Font.PLAIN, base.getSize2D()));
+        private int px(float size) {
+            return VeCockpit.px(size, grown);
+        }
+
+        /** The fonts of the caption, the value and the unit, the value this much larger than the console's. */
+        private static Font[] fontsFor(float scale, float grown) {
+            Font base = VeStatusStrip.Row.base();
+            base = grown == 1 ? base : base.deriveFont(base.getSize2D() * grown);
+            return new Font[]{base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE),
+                base.deriveFont(Font.BOLD, base.getSize2D() * scale), base.deriveFont(Font.PLAIN, base.getSize2D())};
+        }
+
+        void fonts(float scale, float grown) {
+            this.scale = scale;
+            this.grown = grown;
+            Font[] fonts = fontsFor(scale, grown);
+            caption.setFont(fonts[0]);
+            value.setFont(fonts[1]);
+            unit.setFont(fonts[2]);
+            value.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, px(SPARE)));
             caption.setForeground(TuningStyle.muted());
             value.setForeground(TuningStyle.text());
             unit.setForeground(TuningStyle.muted());
@@ -339,16 +478,39 @@ final class VeCockpit extends JPanel {
             return shown.isEmpty() ? 0 : unit.getFontMetrics(unit.getFont()).stringWidth(shown) + px(SMALL);
         }
 
+        /** Whether a tile this wide holds the caption, a gap, the widest value and the unit, if it shows one. */
+        boolean holdsBoth(int width) {
+            return holdsBoth(width, scale, grown, getInsets());
+        }
+
+        /** The same with these fonts and insets, whichever it has now. */
+        boolean holdsBoth(int width, float scale, float grown, Insets insets) {
+            Font[] fonts = fontsFor(scale, grown);
+            FontMetrics small = getFontMetrics(fonts[2]);
+            String shown = unit.getText();
+            return getFontMetrics(fonts[0]).stringWidth(caption.getText()) + VeCockpit.px(2, grown)
+                + getFontMetrics(fonts[1]).stringWidth(widest)
+                + (shown.isEmpty() ? 0 : small.stringWidth(shown) + VeCockpit.px(SMALL, grown))
+                <= width - insets.left - insets.right;
+        }
+
+        /** The size with these fonts and insets, whichever it has now. */
+        Dimension size(float scale, float grown, Insets insets, boolean inline) {
+            Font[] fonts = fontsFor(scale, grown);
+            FontMetrics label = getFontMetrics(fonts[0]);
+            FontMetrics big = getFontMetrics(fonts[1]);
+            FontMetrics small = getFontMetrics(fonts[2]);
+            int numbers = big.stringWidth(widest) + Math.max(small.stringWidth(unit.getText()),
+                small.stringWidth("kPa")) + VeCockpit.px(SMALL, grown);
+            int words = label.stringWidth(caption.getText());
+            int width = inline ? words + VeCockpit.px(GAP, grown) + numbers : Math.max(words, numbers);
+            int height = inline ? big.getHeight() : label.getHeight() + big.getHeight();
+            return new Dimension(insets.left + width + insets.right, insets.top + height + insets.bottom);
+        }
+
         @Override
         public Dimension getPreferredSize() {
-            Insets insets = getInsets();
-            FontMetrics big = value.getFontMetrics(value.getFont());
-            Dimension label = caption.getPreferredSize();
-            int numbers = valueWidth() + Math.max(unitWidth(), unit.getFontMetrics(unit.getFont()).stringWidth("kPa")
-                + px(SMALL));
-            int width = inline ? label.width + px(GAP) + numbers : Math.max(label.width, numbers);
-            int height = inline ? big.getHeight() : label.height + big.getHeight();
-            return new Dimension(insets.left + width + insets.right, insets.top + height + insets.bottom);
+            return size(scale, grown, getInsets(), inline);
         }
 
         @Override
@@ -367,12 +529,12 @@ final class VeCockpit extends JPanel {
             int baseline = top + big.getAscent();
             int unitLeft = right - unitWidth();
             value.setBounds(Math.max(insets.left, unitLeft - valueWidth() - px(2)), top,
-                Math.min(valueWidth() + px(2), Math.max(0, unitLeft - insets.left)), big.getHeight());
-            unit.setBounds(unitLeft + px(SMALL), baseline - small.getAscent(), Math.max(0, right - unitLeft - px(SMALL)),
+                Math.min(valueWidth() + px(2), Math.max(0, unitLeft - insets.left)) + px(SPARE), big.getHeight());
+            unit.setBounds(unitLeft + px(SMALL), baseline - small.getAscent(), unitWidth() + px(SPARE - SMALL),
                 small.getHeight());
             if (inline) {
                 caption.setBounds(insets.left, baseline - caption.getFontMetrics(caption.getFont()).getAscent(),
-                    label.width, label.height);
+                    label.width + px(SPARE), label.height);
             } else {
                 caption.setBounds(insets.left, insets.top, Math.max(0, right - insets.left), label.height);
             }
@@ -390,12 +552,7 @@ final class VeCockpit extends JPanel {
         }
 
         int columnWidth() {
-            int width = Math.max(px(NARROWEST), Math.min(px(WIDTH), room));
-            if (target.targets().size() > 1) {
-                Insets insets = getInsets();
-                width = Math.max(width, target.getMinimumSize().width + insets.left + insets.right);
-            }
-            return width;
+            return Math.max(px(NARROWEST, grown(tenths)), Math.min(widest(tenths), room));
         }
 
         @Override
@@ -446,46 +603,58 @@ final class VeCockpit extends JPanel {
             return cylinders.isGeneral();
         }
 
-        /** The live numbers' column in the strip, wide enough for the counts below them in two lines. */
+        /**
+         * The live numbers' column in the strip, wide enough for the counts below them in three lines: in two they
+         * would take width that the cards' sentences need ([tag:ve_sentence_lines]).
+         */
         private int liveWidth() {
             if (flat()) {
-                return rpm.getPreferredSize().width + px(GAP) + load.getPreferredSize().width;
+                return tile(rpm, false).width + px(GAP, 1) + tile(load, false).width;
             }
-            FontMetrics metrics = counts.getFontMetrics(counts.getFont());
-            return Math.max(metrics.stringWidth(lastCounts(MOST_CELLS, MOST_CELLS)),
-                Math.max(rpm.getPreferredSize().width, load.getPreferredSize().width));
+            return Math.max(stripCounts().stringWidth(firstCounts(MOST)),
+                Math.max(tile(rpm, false).width, tile(load, false).width));
         }
 
         /**
-         * The live numbers one above the other with two lines of counts below, as the strip shows them; without tables
-         * side by side, with no room kept for counts, so the checklist under the strip gets that height.
+         * The live numbers one above the other with three lines of counts below, as the strip shows them, as high as
+         * two cards at 100 % and a few pixels more at 150 %; without tables side by side, with no room kept for counts,
+         * so the checklist under the strip gets that height.
          */
         int liveColumnHeight() {
             if (flat()) {
-                return Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
+                return Math.max(tile(rpm, false).height, tile(load, false).height);
             }
-            FontMetrics metrics = counts.getFontMetrics(counts.getFont());
-            return rpm.getPreferredSize().height + px(SMALL) + load.getPreferredSize().height + px(SMALL)
-                + 2 * metrics.getHeight();
+            return tile(rpm, false).height + tile(load, false).height + 2 * px(LIVE_GAP, 1)
+                + COUNTS_LINES * stripCounts().getHeight();
+        }
+
+        private FontMetrics stripCounts() {
+            Font base = VeStatusStrip.Row.base();
+            return counts.getFontMetrics(base.deriveFont(Font.PLAIN, base.getSize2D() * COUNTS_SCALE));
         }
 
         /** The target boxes' width in a strip of this width. */
         private int stripTargetWidth(int width, int n) {
-            return (int) Math.min(n * px(VeCellTarget.WIDTH) + (n - 1) * px(VeCellTarget.GAP),
-                Math.max(n * px(VeCellTarget.MIN_WIDTH) * 0.75, width * STRIP_TARGET_SHARE));
+            return (int) Math.min(n * px(VeCellTarget.WIDTH, 1) + (n - 1) * px(VeCellTarget.GAP, 1),
+                Math.max(n * px(VeCellTarget.MIN_WIDTH, 1) * 0.75, width * STRIP_TARGET_SHARE));
         }
 
-        /** [tag:ve_sentence_lines] Tells the cards how wide each arrangement makes them. */
+        /**
+         * [tag:ve_sentence_lines] Tells the cards how wide each arrangement makes them, and the live numbers of the
+         * one that shows whether both have their captions beside them.
+         */
         void measureCards() {
-            int column = columnWidth() - columnInsets.left - columnInsets.right;
+            boolean beside = !wide || captionsBeside();
+            rpm.inline = beside;
+            load.inline = beside;
             int width = stripRoom > 0 ? stripRoom : getWidth();
-            if (width < px(STRIP_WHOLE_FROM)) {
-                cylinders.setWidths(column, 0, 0);
+            if (width < px(STRIP_WHOLE_FROM, 1)) {
+                cylinders.setWidths(columnInner(), grown(tenths), 0, 0);
                 return;
             }
             // As with two target boxes, so the lines stay when the second one shows or goes.
             int targets = stripTargetWidth(width, Math.max(2, target.targets().size()));
-            cylinders.setWidths(column, width - liveWidth() - 2 * px(GAP) - targets, width);
+            cylinders.setWidths(columnInner(), grown(tenths), width - liveWidth() - 2 * px(GAP, 1) - targets, width);
         }
 
         /** The strip's height: the cards, or the live numbers with the counts below when those are taller. */
@@ -508,7 +677,9 @@ final class VeCockpit extends JPanel {
                 int rpmWidth = Math.min(rpm.getPreferredSize().width, width);
                 rpm.setBounds(left, top, rpmWidth, tiles);
                 load.setBounds(left + rpmWidth + gap, top, Math.max(0, width - rpmWidth - gap), tiles);
+                // [tag:ve_few_rows] The counts are the first to give way: whole or not at all.
                 int countsHeight = counts.getPreferredSize().height;
+                counts.setVisible(top + tiles + countsHeight <= bottom);
                 counts.setBounds(left, Math.max(top + tiles, bottom - countsHeight), width, countsHeight);
                 int y = top + tiles + gap;
                 int room = counts.getY() - gap - y;
@@ -518,6 +689,7 @@ final class VeCockpit extends JPanel {
                 target.setBounds(left, y, width, shown ? room : 0);
                 return;
             }
+            counts.setVisible(true);
             if (wide) {
                 measureCards();
                 int tiles = Math.max(rpm.getPreferredSize().height, load.getPreferredSize().height);
@@ -566,8 +738,8 @@ final class VeCockpit extends JPanel {
                 counts.setBounds(left, top + tile, live, 0);
             } else {
                 rpm.setBounds(left, top, live, tile);
-                load.setBounds(left, top + tile + px(SMALL), live, load.getPreferredSize().height);
-                int countsTop = load.getY() + load.getHeight() + px(SMALL);
+                load.setBounds(left, top + tile + px(LIVE_GAP), live, load.getPreferredSize().height);
+                int countsTop = load.getY() + load.getHeight() + px(LIVE_GAP);
                 counts.setBounds(left, countsTop, live, Math.max(0, bottom - countsTop));
             }
             int cardsLeft = left + live + gap;
@@ -597,7 +769,8 @@ final class VeCockpit extends JPanel {
     static final String HELD = "Held";
     /**
      * A leaner write the ECU's trim holds back where the ECU gives the trim back by itself ([tag:ve_trim_floor]):
-     * riding on elsewhere is all there is to do. Filled with the trim as {@link VeTableCells#amount} gives it.
+     * riding on elsewhere is all there is to do. Also a cell whose VE is right and which reads lean by a trim that no
+     * trim clear can take away ([tag:ve_trim_clear_loop_off]). Filled with the trim as {@link VeTableCells#amount} gives it.
      */
     static final String HELD_BY_TRIM = "Trim %s %% holds it - move on";
     /**
@@ -646,7 +819,10 @@ final class VeCockpit extends JPanel {
         }
         switch (cell.status) {
             case WITHIN_DEADBAND:
-                return new CellStatus(DONE, VeStatus.Level.WORKING);
+                double left = source.leftTrim(table, row, col);
+                // [tag:ve_trim_clear_loop_off] Its VE is right, but the cylinder reads lean by a trim that stays.
+                return left < 0 ? new CellStatus(heldByTrim(left, source.leftTrimComesBack(table, row, col)),
+                    VeStatus.Level.ACTION) : new CellStatus(DONE, VeStatus.Level.WORKING);
             case LOW_DATA:
                 return new CellStatus(COLLECTING, VeStatus.Level.WAITING);
             case SESSION_LIMIT:
@@ -677,9 +853,13 @@ final class VeCockpit extends JPanel {
     static String heldByTrim(VeCellProposal cell) {
         // [tag:ve_keep_armed_learns_no_trims] A trim the ECU gives back after Stop needs no Move trims either.
         // [tag:ve_trim_other_load] Nor one on another load than the VE: Move trims refuses a VE override.
-        return String.format(Locale.ROOT, cell.trimLearns || cell.trimBackAfterStop || cell.trimOnOtherLoad
-                ? HELD_BY_TRIM : HELD_BY_TRIM_STUCK,
-            "-" + VeTableCells.amount(-cell.holdingTrim * 100));
+        return heldByTrim(cell.holdingTrim, cell.trimLearns || cell.trimBackAfterStop || cell.trimOnOtherLoad);
+    }
+
+    /** @param comesBack the ECU gives the trim back by itself, or Move trims cannot help */
+    private static String heldByTrim(double trim, boolean comesBack) {
+        return String.format(Locale.ROOT, comesBack ? HELD_BY_TRIM : HELD_BY_TRIM_STUCK,
+            "-" + VeTableCells.amount(-trim * 100));
     }
 
     /**
@@ -713,9 +893,13 @@ final class VeCockpit extends JPanel {
      * and how much of its data is there, "Wants -1.2 % · data 60 %", or "Collecting · data 60 %" with too little data
      * to say; where no change builds why not ({@link #INSIDE_BAND}, {@link #CHECKING}, {@link #NO_FUEL_OUT}); for a
      * just changed cell whose readings since read outside its band what they measure ({@link #MEASURED}); for a done
-     * cell the average it is judged by and its band, "Average 4.4 % rich · band ± 5 %" ({@link #average}). In the
+     * cell the average it is judged by and its band, "Average 4.4 % rich · band ± 5 %" ({@link #average}), with the
+     * trim the ECU has there, "ECU trim +8 %", which the wideband reads too ([tag:ve_after_stop]). In the
      * AFR error view the error's AFR difference at the cell's target follows in brackets, "(+0.29 AFR)": the per cent
-     * is the value in the box. With nothing else to say, a touched cell's sentence ({@link VeTableCells#changedText}).
+     * is the value in the box. A locked cell's line says which VE would fit ({@link VeTableCells#lockedText}), in every
+     * view without that bracket: it belongs to the view's own number, which is the VE's alone while live tuning runs and
+     * after its Stop, and this line's counts the ECU's trims ([tag:ve_locked_fit]). With nothing else to say, a touched
+     * cell's sentence ({@link VeTableCells#changedText}).
      * Parts are joined by {@link #PARTS}; empty when there is nothing to say. Display only.
      */
     static String detail(VeTableCells.Source source, int table, int row, int col, VeTableCells.View view) {
@@ -726,19 +910,21 @@ final class VeCockpit extends JPanel {
             // [tag:ve_session_limit_step] Nothing more this session: the line says so, and what to do.
             return VeTableCells.sessionLimitLine(source, table, row, col, cell);
         }
+        String locked = VeTableCells.lockedText(source, table, row, col, cell);
         String lug = tune.lugCellLine(row, col);
-        if (lug != null) {
+        if (lug != null && locked.isEmpty()) {
             // [tag:ve_lug_filter] The cell gets no reading at this setting: the line names the setting.
             return lug;
         }
         double error = VeTableCells.error(tune, row, col, cell);
-        String progress = cell.status == VeCellProposal.Status.WITHIN_DEADBAND
+        String progress = !locked.isEmpty() ? locked : cell.status == VeCellProposal.Status.WITHIN_DEADBAND
             ? average(error, tune.doneWithin(row, error / 100, source.limits()))
             : progress(source, table, row, col, cell);
         if (!progress.isEmpty()) {
             parts.add(progress);
         }
-        if ((view == VeTableCells.View.ERROR || view == VeTableCells.View.TODO) && !Double.isNaN(error)) {
+        if ((view == VeTableCells.View.ERROR || view == VeTableCells.View.TODO) && !Double.isNaN(error)
+                && locked.isEmpty()) {
             double target = tune.targetAt(row, col);
             // [tag:ve_range_edge] "<" or ">" where the number rests on an edge of what a reading measures.
             String afr = VeTableCells.afrText(error, target > 0 ? target : tune.desired,
@@ -751,7 +937,8 @@ final class VeCockpit extends JPanel {
             // [tag:ve_cell_marks] Never behind the cell's own words.
             return VeTableCells.changedText(source, table, row, col);
         }
-        return String.join(PARTS, parts);
+        return String.join(PARTS, parts) + (cell.status == VeCellProposal.Status.WITHIN_DEADBAND
+            ? VeTableCells.trimOnTopPart(source, table, row, col, cell) : "");
     }
 
     /** Between the parts of the cell box's line; the box leaves out a bracket after the last one first. */
@@ -795,19 +982,25 @@ final class VeCockpit extends JPanel {
             + PARTS + BAND + VeLimits.number(within * 100) + " %";
     }
 
+    private static String collecting(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell) {
+        return String.format(Locale.ROOT, "Collecting · data %d %%",
+            VeTableCells.dataPercent(source, table, row, col, cell));
+    }
+
     /** The build-up part of the cell box's line ({@link VeTableCells#buildUp}), else empty. */
     private static String progress(VeTableCells.Source source, int table, int row, int col, VeCellProposal cell) {
         switch (VeTableCells.buildUp(source, table, row, col, cell)) {
             case COLLECTING:
-                return String.format(Locale.ROOT, "Collecting · data %d %%",
-                    VeTableCells.dataPercent(source, table, row, col, cell));
+                return collecting(source, table, row, col, cell);
             case BUILDING:
                 // [tag:ve_session_limit_step] The last step of a session: the change it makes, as the sentence says.
                 return String.format(Locale.ROOT, "Wants %+.1f %% · data %d %%",
                     lastStep(cell) ? cell.offeredPercent : VeTableCells.wants(source, table, row, cell),
                     VeTableCells.dataPercent(source, table, row, col, cell));
             case INSIDE:
-                return INSIDE_BAND;
+                // [tag:ve_cell_need] Under a quarter of its data the To do view does not count the cell as measured.
+                return VeCellNeed.enough(source, table, row, col, cell) ? INSIDE_BAND
+                    : collecting(source, table, row, col, cell);
             case CHECKING:
                 return CHECKING;
             case MEASURED:
@@ -821,8 +1014,8 @@ final class VeCockpit extends JPanel {
     }
 
     /**
-     * The cell counts as changing: the next update or Apply changes its fuel. The cockpit's count also leaves out a
-     * removal the session refuses ({@link VeTableCells#removalRefused}).
+     * The next update or Apply changes the cell's fuel, unless the session refuses the removal ({@link
+     * VeTableCells#removalRefused}).
      */
     static boolean changes(VeCellProposal cell) {
         return !cell.waitsForTrims() && (cell.status == VeCellProposal.Status.UPDATED

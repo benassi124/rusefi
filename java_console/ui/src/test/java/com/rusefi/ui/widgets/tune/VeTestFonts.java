@@ -1,6 +1,9 @@
 package com.rusefi.ui.widgets.tune;
 
+import com.rusefi.ui.basic.UiHelper;
+
 import javax.swing.*;
+import javax.swing.plaf.FontUIResource;
 import java.awt.*;
 import java.util.Arrays;
 
@@ -41,6 +44,24 @@ final class VeTestFonts {
                 UIManager.put(font, null);
             }
             check.run();
+        });
+    }
+
+    /**
+     * The same in either look with a font of this size, set as the console's font scale sets it: everything the look
+     * scales follows, as on a screen, and not the labels alone.
+     */
+    static void inTheConsole(boolean dark, int size, Runnable check) throws Exception {
+        inTheConsole(() -> {
+            Font own = UIManager.getFont("Label.font");
+            Object before = UIManager.put("defaultFont", new FontUIResource(own.deriveFont((float) size)));
+            try {
+                UiHelper.configureLaf(dark);
+                check.run();
+            } finally {
+                UIManager.put("defaultFont", before);
+                UiHelper.configureLaf(false);
+            }
         });
     }
 }

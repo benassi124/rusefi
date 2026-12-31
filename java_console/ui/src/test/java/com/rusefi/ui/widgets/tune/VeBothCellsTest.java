@@ -456,7 +456,6 @@ class VeBothCellsTest {
         bands.put(rich.unread(VeCellProposal.TrimHold.UNREAD), "Trims not read - fuel only added");
         bands.put(rich.unread(VeCellProposal.TrimHold.MISMATCH), "Trims do not fit - fuel only added");
         bands.put(cell(VeCellProposal.Status.REVERSION_HELD, 30, 6, 50), "Held");
-        bands.put(cell(VeCellProposal.Status.LOCKED, 30, 6, 50), "Locked");
         bands.put(cell(VeCellProposal.Status.NO_DATA, 0, Double.NaN, 50), "No data yet");
         for (Map.Entry<VeCellProposal, String> band : bands.entrySet()) {
             Two two = new Two();
@@ -464,6 +463,16 @@ class VeBothCellsTest {
             assertEquals("", VeCockpit.detail(two, FRONT, ROW, COL, VeTableCells.View.VE), band.getValue());
             assertEquals(band.getValue(), words.line);
         }
+        // [tag:ve_locked_fit] A locked cell's box has a line of its own; the other's half says that it is locked.
+        Two locked = new Two();
+        VeAutotune front = locked.tunes[FRONT];
+        front.setLocked(ROW, COL, true);
+        VeAutotuneTestModel.feed(front, VeAutotuneTestModel.frame(true, VeAutotuneTestModel.RPM_BINS[COL],
+            VeAutotuneTestModel.LOAD_BINS_KPA[ROW], 1.0, 1.06), VeAutotuneTestModel.FULL_FRAMES);
+        VeBothCells.Words lockedWords = locked.front(front.proposal(ROW, COL));
+        assertEquals("Reads 6.0 % lean · VE 63.6 would fit",
+            VeCockpit.detail(locked, FRONT, ROW, COL, VeTableCells.View.VE));
+        assertEquals("Locked", lockedWords.line);
         // Not writing: the cell's own words, never the cylinder's reason.
         Two two = new Two();
         two.writing = false;

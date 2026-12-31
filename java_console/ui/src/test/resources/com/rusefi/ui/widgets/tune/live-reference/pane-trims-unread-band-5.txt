@@ -152,7 +152,7 @@ end shown Rear c2 r1 VE "52.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c3 r1 VE "54.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c4 r1 VE "56.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c0 r2 VE "56.0" CHANGE "" ERROR "" DATA ""
-end shown Rear c1 r2 VE "63.8" CHANGE "+10.0" ERROR "-1.0" DATA "25.1" DONE TOUCHED kept mark 63.8000/404fe66666666667 at 4080 ms
+end shown Rear c1 r2 VE "63.8" CHANGE "+10.0" ERROR "0.0" DATA "25.1" DONE TOUCHED kept mark 63.8000/404fe66666666667 at 4080 ms
 end shown Rear c2 r2 VE "60.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c3 r2 VE "62.0" CHANGE "" ERROR "" DATA ""
 end shown Rear c4 r2 VE "64.0" CHANGE "" ERROR "" DATA ""
@@ -172,7 +172,7 @@ end shown Front c2 r1 VE "62.0" CHANGE "" ERROR "" DATA ""
 end shown Front c3 r1 VE "64.0" CHANGE "" ERROR "" DATA ""
 end shown Front c4 r1 VE "66.0" CHANGE "" ERROR "" DATA ""
 end shown Front c0 r2 VE "66.0" CHANGE "" ERROR "" DATA ""
-end shown Front c1 r2 VE "62.6" CHANGE "-7.9" ERROR "-2.0" DATA "7.1" DONE TOUCHED kept mark 62.6000/404f4ccccccccccd at 22080 ms
+end shown Front c1 r2 VE "62.6" CHANGE "-7.9" ERROR "-0.1" DATA "7.1" DONE TOUCHED kept mark 62.6000/404f4ccccccccccd at 22080 ms
 end shown Front c2 r2 VE "70.0" CHANGE "" ERROR "" DATA ""
 end shown Front c3 r2 VE "72.0" CHANGE "" ERROR "" DATA ""
 end shown Front c4 r2 VE "74.0" CHANGE "" ERROR "" DATA ""

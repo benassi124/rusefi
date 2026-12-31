@@ -220,11 +220,15 @@ class VeStoppedRemovalRuleTest {
             cells.numbers(0, row, COL));
     }
 
-    /** The "Now:" line's counts of the rear table after Stop: {want a change, done, checking, collecting}. */
-    private static int[] nowCounts(String text) {
-        Matcher m = Pattern.compile("Rear: (\\d+) wants? a change, (\\d+) done, (\\d+) checking, (\\d+) collecting")
+    /** The counts of the rear table under the cell box: {done, still off, ride more, no data yet}. */
+    private static int[] nowCounts(VeAutotuneLivePaneTest.Rig rig) {
+        assertEquals(0, rig.pane.tableView.shown());
+        rig.pane.sessionText();
+        rig.pane.showCockpit();
+        String text = rig.pane.cockpit.countsForUnitTest().replace('\u00a0', ' ');
+        Matcher m = Pattern.compile("Done (\\d+) · Still off (\\d+) · Ride more (\\d+) · No data yet (\\d+)")
             .matcher(text);
-        assertTrue(text.startsWith(VeAutotunePane.NOW) && m.find(), text);
+        assertTrue(m.matches(), text);
         return new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)),
             Integer.parseInt(m.group(4))};
     }
@@ -239,8 +243,8 @@ class VeStoppedRemovalRuleTest {
     }
 
     /**
-     * After Stop the box, the status, the tooltip, the mark, the counts and the "Now:" line show the cell exactly as
-     * while live tuning runs: being checked, under "checking", and nothing says Start would change it. One reading
+     * After Stop the box, the status, the tooltip, the mark and the counts show the cell exactly as while live tuning
+     * runs: being checked, not done and still to be ridden, and nothing says Start would change it. One reading
      * since the write, too few to judge (2.5 samples: a 0.1 s reading at high load counts the time it covers,
      * [tag:ve_high_load_real_time]); from two on the cell no longer offers a removal.
      */
@@ -278,9 +282,11 @@ class VeStoppedRemovalRuleTest {
                 assertEquals(waitsPart(live.cells.sentence(0, row, COL)), waitsPart(sentence), what);
                 assertFalse(sentence.contains("Start would") || sentence.contains("takes out"), what);
                 assertFalse(cells.numbers(0, row, COL).contains("Start would"), what);
-                int[] counts = nowCounts(now);
-                assertEquals(0, counts[0], "no cell wants a change: " + what);
-                assertEquals(1, counts[2], "the cell is counted under checking: " + what);
+                int[] counts = nowCounts(rig);
+                assertEquals(0, rig.pane.cellCountsForUnitTest()[0][1], "no cell wants a change: " + what);
+                assertEquals(0, counts[0], "the cell is not done: " + what);
+                assertEquals(0, counts[1], "no reading says how far off it is: " + what);
+                assertEquals(1, counts[2], "the cell is counted once, as one to go on with: " + what);
             });
         }
     }
@@ -357,7 +363,9 @@ class VeStoppedRemovalRuleTest {
             assertTrue(VeCockpit.detail(cells.source(), 0, row, COL, VeTableCells.View.CHANGE).startsWith("Wants -"),
                 what);
             assertEquals(VeCockpit.CHANGING_WITH_START, VeCockpit.cellStatus(cells.source(), 0, row, COL).text, what);
-            assertEquals(1, nowCounts(rig.pane.sessionText())[0], what);
+            // No number since the change yet: one to ride more, as the To do view lists it.
+            assertEquals(1, nowCounts(rig)[2], "ride more: " + what);
+            assertEquals(1, rig.pane.cellCountsForUnitTest()[0][1], "and it would change: " + what);
             VeApplyPlan plan = new VeApplyPlan(working, tunes, null, new boolean[]{true, true}, tune.limits());
             VeApplyPlan.Table table = plan.tables.get(0);
             assertTrue(table.cells[row][COL].learned(), what);
@@ -448,7 +456,8 @@ class VeStoppedRemovalRuleTest {
             assertFalse(VeCockpit.cellStatus(source, 0, row, COL).text.equals(VeCockpit.CHANGING_WITH_START), what);
             assertFalse(cells.sentence(0, row, COL).contains("Start would"), what);
             assertFalse(cells.numbers(0, row, COL).contains("after Start"), what);
-            assertEquals(0, nowCounts(rig.pane.sessionText())[0], what);
+            assertEquals(0, nowCounts(rig)[0], what);
+            assertEquals(0, rig.pane.cellCountsForUnitTest()[0][1], what);
         });
     }
 

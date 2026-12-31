@@ -112,7 +112,7 @@ edit 6 t 13.2000/402a66666666662b Front c4 r3 82.0000/4054800000000000 -> 80.400
 edits 6 taken true undo steps 3
 state t 13.3200/402aa3d70a3d7067 RESTORING "Restoring the starting VE."
 trims asked t 13.3200/402aa3d70a3d7067
-t 13.3200/402aa3d70a3d7067 tab "The ECU holds the learned trims that Start moved into the VE again (it restarted and loaded them), so the VE from before they were moved is written back: fuel is as at Start.  Restoring the starting VE." "40 cells not burned yet. Press Burn to ECU to keep them." counts [[0, 2, 0], [1, 1, 0]]
+t 13.3200/402aa3d70a3d7067 tab "The ECU holds the learned trims that Start moved into the VE again (it restarted and loaded them), so the VE from before they were moved is written back: fuel is as at Start.  Restoring the starting VE." "40 cells not burned yet. Press Burn to ECU to keep them." counts [[2, 0, 0], [2, 0, 0]]
 state t 13.5600/402b1eb851eb84df RESTORED "The VE from before the learned trims were moved is back in the ECU, and the ECU holds those trims again, so fuel is as at Start. Live tuning stopped."
 status t 13.5600/402b1eb851eb84df Rear c1 r1 WITHIN_DEADBAND -> NO_DATA
 status t 13.5600/402b1eb851eb84df Rear c2 r1 WITHIN_DEADBAND -> NO_DATA
@@ -184,7 +184,7 @@ end shown Rear c3 r0 VE "44.2" CHANGE "-3.9" ERROR "" DATA "0.0"
 end shown Rear c4 r0 VE "46.2" CHANGE "-3.7" ERROR "" DATA "0.0"
 end shown Rear c0 r1 VE "46.2" CHANGE "-3.7" ERROR "" DATA "0.0"
 end shown Rear c1 r1 VE "48.1" CHANGE "-3.8" ERROR "" DATA "0.0"
-end shown Rear c2 r1 VE "50.0" CHANGE "-3.8" ERROR "+10.1" DATA "1.2"
+end shown Rear c2 r1 VE "50.0" CHANGE "-3.8" ERROR "+14.5" DATA "1.2"
 end shown Rear c3 r1 VE "51.9" CHANGE "-3.9" ERROR "" DATA "0.0"
 end shown Rear c4 r1 VE "53.8" CHANGE "-3.9" ERROR "" DATA "0.0"
 end shown Rear c0 r2 VE "53.8" CHANGE "-3.9" ERROR "" DATA "0.0"
@@ -204,7 +204,7 @@ end shown Front c3 r0 VE "54.9" CHANGE "-2.0" ERROR "" DATA "0.0"
 end shown Front c4 r0 VE "56.9" CHANGE "-1.9" ERROR "" DATA "0.0"
 end shown Front c0 r1 VE "56.9" CHANGE "-1.9" ERROR "" DATA "0.0"
 end shown Front c1 r1 VE "58.8" CHANGE "-2.0" ERROR "" DATA "0.0"
-end shown Front c2 r1 VE "60.8" CHANGE "-1.9" ERROR "-8.0" DATA "1.2"
+end shown Front c2 r1 VE "60.8" CHANGE "-1.9" ERROR "-6.2" DATA "1.2"
 end shown Front c3 r1 VE "62.7" CHANGE "-2.0" ERROR "" DATA "0.0"
 end shown Front c4 r1 VE "64.7" CHANGE "-2.0" ERROR "" DATA "0.0"
 end shown Front c0 r2 VE "64.7" CHANGE "-2.0" ERROR "" DATA "0.0"

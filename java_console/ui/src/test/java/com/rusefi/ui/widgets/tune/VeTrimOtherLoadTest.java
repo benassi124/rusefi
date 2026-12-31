@@ -193,6 +193,26 @@ class VeTrimOtherLoadTest {
     }
 
     /**
+     * [tag:ve_after_stop] After Stop the trim the ECU applied to the readings holds the cell as in the session. The VE
+     * moves again only with a new Start: also in a kept session, whose trims come back now.
+     */
+    @Test
+    void afterStopTheAppliedTrimStillHoldsTheCell() throws IniParsingException {
+        for (boolean learns : new boolean[]{true, false}) {
+            VeLiveDyno dyno = dyno(52, 0.96, -0.20);
+            dyno.learnsForUnitTest = learns;
+            String live = heldSentence(dyno, MID_ROW, MID_COL);
+            VeTableCells stopped = VeTestCells.stopped(dyno.session, VeOldLimits.LIMITS);
+            assertEquals(learns ? "Held: the ECU's trim already takes 20 % out here. A new Start takes more out if the ECU "
+                + "gives it back." : live, stopped.sentence(0, MID_ROW, MID_COL));
+            assertEquals("Trim -20 % holds it - move on",
+                VeCockpit.cellStatus(stopped.source(), 0, MID_ROW, MID_COL).text);
+            String numbers = stopped.numbers(0, MID_ROW, MID_COL);
+            assertTrue(numbers.contains("; ECU trim -20.0 % stays; "), numbers);
+        }
+    }
+
+    /**
      * [tag:ve_trim_floor] R5 with the applied trim: at high load (leaner step 2 %) a trim of -3.1 % cuts a cell that
      * needs 2.5 % less at the floor F x old x 0.98 / 0.969.
      */

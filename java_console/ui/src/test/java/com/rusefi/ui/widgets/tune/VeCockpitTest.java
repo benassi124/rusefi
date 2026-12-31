@@ -155,8 +155,8 @@ public class VeCockpitTest {
             pane.start.doClick();
             rig.frames(lean(), 2);
             VeStatusStrip.Row row = pane.statusStrip.rows.get(REAR);
-            assertEquals(VeStatus.Level.WORKING, row.level);
-            assertEquals("learning", row.sentence.getText());
+            assertEquals(VeStatus.Level.OFF_TARGET, row.level);
+            assertEquals("5 % lean, learning", row.sentence.getText());
             assertEquals("Rear", row.name.getText());
             assertEquals("λ", row.unit.getText());
             assertFalse(row.measured.getText().isEmpty());
@@ -170,7 +170,8 @@ public class VeCockpitTest {
                     "AFR against target reads from two metres");
                 assertEquals(row.reading.target, row.target.getText());
             }
-            assertEquals("Rear: Working: learning, " + row.readingText(), row.getAccessibleContext().getAccessibleName());
+            assertEquals("Rear: Not on target yet: 5 % lean, learning, " + row.readingText(),
+                row.getAccessibleContext().getAccessibleName());
 
             Map<String, Double> cold = lean();
             cold.put("coolant", 40.0);
@@ -256,13 +257,39 @@ public class VeCockpitTest {
         });
     }
 
-    private static final Pattern COUNTS = Pattern.compile("Done\u00a0(\\d+) · Changing\u00a0(\\d+) · Collecting\u00a0(\\d+)"
-        + " · No\u00a0data\u00a0yet\u00a0(\\d+)");
+    private static final Pattern COUNTS = Pattern.compile("Done\u00a0(\\d+) · Still\u00a0off\u00a0(\\d+) · "
+        + "Ride\u00a0more\u00a0(\\d+) · No\u00a0data\u00a0yet\u00a0(\\d+)");
 
     private static int[] counts(VeAutotunePane pane) {
         Matcher m = COUNTS.matcher(pane.cockpit.countsForUnitTest());
         assertTrue(m.matches(), pane.cockpit.countsForUnitTest());
-        return new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))};
+        return new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)),
+            Integer.parseInt(m.group(4))};
+    }
+
+    /** The table's cells per look, as the To do view shows them. */
+    private static int[] looks(VeAutotunePane pane, int table) {
+        pane.tableView.cells().invalidate();
+        pane.tableView.refresh();
+        int[] looks = new int[VeCellNeed.COUNTED.length];
+        for (int i = 0; i < looks.length; i++) {
+            looks[i] = pane.tableView.cells().count(table, VeCellNeed.COUNTED[i]);
+        }
+        return looks;
+    }
+
+    /** The table's cells that have data, but too little for the To do view to list them. */
+    private static int brushed(VeAutotunePane pane, int table) {
+        VeAutotune tune = pane.tunesForUnitTest().get(table);
+        VeTableCells.Table cells = pane.tableView.cells().tables[table];
+        int brushed = 0;
+        for (int row = 0; row < cells.rows; row++) {
+            for (int col = 0; col < cells.cols; col++) {
+                brushed += cells.need[row][col].look == VeCellNeed.Look.NO_DATA
+                    && tune.proposal(row, col).status != VeCellProposal.Status.NO_DATA ? 1 : 0;
+            }
+        }
+        return brushed;
     }
 
     @Test
@@ -284,24 +311,29 @@ public class VeCockpitTest {
         int[][] rear = new int[1][];
         SwingUtilities.invokeAndWait(() -> {
             rear[0] = counts(pane);
-            String session = pane.sessionLine.getText();
-            Matcher said = Pattern.compile("Rear: \\d+ changed, (\\d+) done[;.]").matcher(session);
-            assertTrue(said.find(), session);
-            assertEquals(Integer.parseInt(said.group(1)), rear[0][0], session);
-            assertTrue(rear[0][1] > 0 || rear[0][0] > 0, "the cells ridden count");
-            // Every cell with data is one of the three: with Details' count of them, Collecting is checked as well.
+            assertArrayEquals(looks(pane, REAR), rear[0], pane.cockpit.countsForUnitTest());
+            assertTrue(rear[0][0] + rear[0][1] + rear[0][2] > 0, "the cells ridden count");
+            // Every cell of the table is in one of the four: none is locked or held back here.
+            VeTableCells.Table table = pane.tableView.cells().tables[REAR];
+            assertEquals(table.rows * table.cols, rear[0][0] + rear[0][1] + rear[0][2] + rear[0][3]);
+            // With Details' count of the cells with data the two in between are checked as well: beside them only the
+            // cells with too little of it to be listed have data.
             Matcher held = Pattern.compile("  (.+): (\\d+) cells with data").matcher(pane.detailsText());
             assertTrue(held.find(), pane.detailsText());
-            assertTrue(rear[0][2] > 0, "some cells collect");
-            assertEquals(Integer.parseInt(held.group(2)) - rear[0][0] - rear[0][1], rear[0][2], pane.detailsText());
+            assertTrue(rear[0][1] + rear[0][2] > 0, "some cells need more");
+            assertEquals(rear[0][0] + rear[0][1] + rear[0][2] + brushed(pane, REAR), Integer.parseInt(held.group(2)),
+                pane.detailsText());
         });
         choose(pane, FRONT);
         int[][] front = new int[1][];
-        SwingUtilities.invokeAndWait(() -> front[0] = counts(pane));
+        SwingUtilities.invokeAndWait(() -> {
+            front[0] = counts(pane);
+            assertArrayEquals(looks(pane, FRONT), front[0], pane.cockpit.countsForUnitTest());
+        });
         choose(pane, 2);
         SwingUtilities.invokeAndWait(() -> {
             int[] both = counts(pane);
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 assertEquals(rear[0][i] + front[0][i], both[i], "the click alone summed both tables");
             }
             assertEquals(VeLiveWindow.html(VeCockpit.COUNTS_TIP), pane.cockpit.counts.getToolTipText());
@@ -404,8 +436,8 @@ public class VeCockpitTest {
             assertEquals("61.3", cockpit.load.value.getText());
             assertEquals("kPa", cockpit.load.unit.getText());
             assertEquals("", cockpit.countsForUnitTest(), "no counts without data");
-            cockpit.showCounts(new int[]{3, 4, 5}, 6);
-            assertEquals("Done\u00a03 · Changing\u00a04 · Collecting\u00a05 · No\u00a0data\u00a0yet\u00a06",
+            cockpit.showCounts(new int[]{3, 4, 5, 6, 7});
+            assertEquals("Done\u00a03 · Still\u00a0off\u00a04 · Ride\u00a0more\u00a05 · No\u00a0data\u00a0yet\u00a06",
                 cockpit.countsForUnitTest());
             assertEquals(VeLiveWindow.html(VeCockpit.COUNTS_TIP), cockpit.counts.getToolTipText(),
                 "the tooltip explains the counts");
@@ -705,7 +737,7 @@ public class VeCockpitTest {
     void theCountsNeverEndOrStartALineWithTheirSeparator() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             VeCockpit cockpit = new VeCockpit(new VeStatusStrip());
-            cockpit.showCounts(new int[]{12, 2, 121}, 249);
+            cockpit.showCounts(new int[]{12, 2, 121, 249, 0});
             VeMessageArea counts = cockpit.counts;
             FontMetrics metrics = counts.getFontMetrics(counts.getFont());
             int whole = metrics.stringWidth(counts.text());
@@ -713,7 +745,7 @@ public class VeCockpitTest {
                 for (String line : counts.wrapped(metrics, width)) {
                     assertFalse(line.startsWith(VeCockpit.SEPARATOR) || line.endsWith(VeCockpit.SEPARATOR),
                         width + ": '" + line + "'");
-                    assertFalse(line.matches(".*(Done|Changing|Collecting|No|data|yet)$"), "a count keeps its number: " + line);
+                    assertFalse(line.matches(".*(Done|Still|off|Ride|more|No|data|yet)$"), "a count keeps its number: " + line);
                 }
             }
             assertEquals(1, counts.wrapped(metrics, whole).size());
@@ -771,6 +803,43 @@ public class VeCockpitTest {
         assertFalse(pane.statusStrip.isInline());
     }
 
+    /** The counts take three lines in the strip and two in the narrow column: neither decides which one shows next. */
+    @Test
+    void aLowPaneShowsTheSameWhateverItShowedBefore() throws Exception {
+        SwingUtilities.invokeAndWait(VeCockpitTest::aLowPaneShowsTheSame);
+        SwingUtilities.invokeAndWait(() -> withLargeFont(VeCockpitTest::aLowPaneShowsTheSame));
+        VeTestFonts.inTheConsole(VeCockpitTest::aLowPaneShowsTheSame);
+        VeTestFonts.inTheConsole(() -> withLargeFont(VeCockpitTest::aLowPaneShowsTheSame));
+    }
+
+    private static void aLowPaneShowsTheSame() {
+        VeAutotuneLivePaneTest.Rig rig = rig();
+        rig.frames(lean(), 1);
+        VeAutotunePane pane = rig.pane;
+        pane.start.doClick();
+        rig.frames(lean(), 2);
+        int width = scaled(1050);
+        int low = 0;
+        int strip = 0;
+        for (int height = scaled(240); height <= scaled(620); height += scaled(4)) {
+            sized(pane, width, scaled(1000));
+            assertFalse(pane.cockpitLow(), width + " wide and high");
+            sized(pane, width, height);
+            boolean fromTheStrip = pane.cockpitLow();
+            sized(pane, width, scaled(340));
+            assertTrue(pane.cockpitLow(), width + " wide and low");
+            sized(pane, width, height);
+            assertEquals(fromTheStrip, pane.cockpitLow(), width + " x " + height);
+            low += fromTheStrip ? 1 : 0;
+            strip += fromTheStrip ? 0 : 1;
+        }
+        assertTrue(low > 0 && strip > 0, "both were seen: " + low + ", " + strip);
+    }
+
+    private static int scaled(int pixels) {
+        return Math.round(pixels * VeCellTarget.unit());
+    }
+
     private static final int BIG_COLS = 24;
     private static final int BIG_ROWS = 16;
     private static final int BIG_CELLS = BIG_COLS * BIG_ROWS;
@@ -780,7 +849,7 @@ public class VeCockpitTest {
     private static final int BIG_TARGET = BIG_FRONT + 2 * BIG_CELLS;
 
     /** Two VE tables of 24 RPM columns by 16 load rows, as large as a usual tune's: what the layout is measured with. */
-    private static IniFileModel bigIni() {
+    static IniFileModel bigIni() {
         String filter = "filter = minRPMFilter, \"Minimum RPM\", RPMValue, <, 500, , true\n";
         String text = "[MegaTune]\nsignature = \"rusEFI test big tables\"\n[Constants]\nendianness = little\nnPages = 1\n"
             + "pageSize = " + (BIG_TARGET + BIG_CELLS) + "\npageReadCommand = \"R%2i%2o%2c\"\npage = 1\n"
@@ -809,7 +878,7 @@ public class VeCockpitTest {
         }
     }
 
-    private static ConfigurationImage bigImage() {
+    static ConfigurationImage bigImage() {
         ByteBuffer buffer = ByteBuffer.allocate(BIG_TARGET + BIG_CELLS).order(ByteOrder.LITTLE_ENDIAN);
         for (int col = 0; col < BIG_COLS; col++) {
             buffer.putShort(4 + 2 * col, (short) (800 + 250 * col));
@@ -857,7 +926,7 @@ public class VeCockpitTest {
      * What every window of the tests shows, taken from the layout without the view button "To do": the button and the
      * fourth count take Both, a cylinder or an arrangement from no window. Per size: 24 x 16 tables, the same with
      * the large font, the small tables, the same with the large font. The last is the lowest pane this wide that shows
-     * both 24 x 16 tables at the normal font.
+     * both 24 x 16 tables at the normal font. At 2000x480 the large font's column has no room for the second card.
      */
     private static final String[][] ARRANGEMENTS = {
         {"1580x760", "one 0 column", "one 0 strip", "both column", "both strip"},
@@ -868,7 +937,7 @@ public class VeCockpitTest {
         {"1000x600", "one 0 strip", "one 0 strip", "both strip", "both strip"},
         {"700x760", "one 0 strip", "one 0 strip", "both strip", "both strip"},
         {"1256x1200", "both column", "one 0 strip", "both column", "both strip"},
-        {"2000x480", "one 0 column", "one 0 column", "both column", "both column"},
+        {"2000x480", "one 0 column", "one 0 low", "both column", "one 0 low"},
         {"1500x900", "one 0 column", "one 0 strip", "both column", "both strip"},
         {"1900x1000", "both column", "one 0 column", "both column", "both column"},
         {"1576x712", "one 0 column", "one 0 strip", "both column", "both strip"},
@@ -921,8 +990,15 @@ public class VeCockpitTest {
 
     @Test
     void theCountsTooltipNamesNoDataYet() {
-        assertTrue(VeCockpit.COUNTS_TIP.endsWith("just changed and being measured again). No data yet: cells with no "
-            + "steady reading that riding can still fill."), VeCockpit.COUNTS_TIP);
+        assertTrue(VeCockpit.COUNTS_TIP.endsWith("just changed and being measured again. No data yet: little or no "
+            + "steady data, and riding can still fill it. Cells that cannot be tuned now are not counted here."),
+            VeCockpit.COUNTS_TIP);
+        for (VeCellNeed.Look look : VeCellNeed.COUNTED) {
+            assertTrue(VeCockpit.COUNTS_TIP.contains(" " + look.label + ": "), look.label);
+        }
+        // [tag:ve_autotune_done_within] A done cell is inside the leave-alone band, not at the target itself.
+        assertTrue(VeCockpit.COUNTS_TIP.contains(" Done: close enough to the target to be left alone; Settings says "
+            + "how close. Still off: measured further from the target than that. Ride more: "), VeCockpit.COUNTS_TIP);
     }
 
     /** [tag:ve_fixed_status_height] The counts never move the table, and their text is whole. */
@@ -936,7 +1012,7 @@ public class VeCockpitTest {
                     java.awt.Rectangle[][] bounds = new java.awt.Rectangle[2][];
                     for (int i = 0; i < 2; i++) {
                         int n = i == 0 ? 0 : 384;
-                        pane.cockpit.showCounts(new int[]{n, n, n}, n);
+                        pane.cockpit.showCounts(new int[]{n, n, n, n, n});
                         sized(pane, size[0], size[1]);
                         VeMessageArea counts = pane.cockpit.counts;
                         FontMetrics metrics = counts.getFontMetrics(counts.getFont());
@@ -946,10 +1022,9 @@ public class VeCockpitTest {
                         for (String line : counts.wrapped(metrics, inside)) {
                             assertTrue(metrics.stringWidth(line) <= inside, where + ": '" + line + "'");
                         }
-                        // The number of lines is measured for the console's font on Windows, Segoe UI.
-                        if (i == 1 && !pane.cockpitWide() && !pane.cockpitLow()
-                            && "Segoe UI".equals(counts.getFont().getFamily())) {
-                            assertEquals(2, lines, where + ": two lines in the strip");
+                        // Three, so that the cards beside have the width a problem needs ([tag:ve_sentence_lines]).
+                        if (i == 1 && !pane.cockpitWide() && !pane.cockpitLow()) {
+                            assertEquals(3, lines, where + ": three lines in the strip");
                         }
                         bounds[i] = new java.awt.Rectangle[]{counts.getBounds(), pane.tableView.getBounds()};
                     }
