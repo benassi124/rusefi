@@ -36,6 +36,8 @@ final class VeTrimRide {
     final VeAutotuneLivePaneTest.Rig rig;
     /** Else the ECU's corrections are held, as the writes hold them. */
     private final boolean closedLoop;
+    /** The frames say what holds the closed loop off ({@link With#RESCUE}). */
+    private final boolean rescue;
     private final double[] correction = new double[2];
     /** What both widebands read against what the engine burns: leaner above 1. */
     double reads = 1;
@@ -54,7 +56,11 @@ final class VeTrimRide {
         /** The tune lets the ECU learn its trims. */
         LEARNING,
         /** [tag:ve_trim_other_load] A VE override: the VE runs on another load than the trims. */
-        OTHER_LOAD
+        OTHER_LOAD,
+        /** [tag:ve_trim_clear_loop_off] The INI and the frames have the channels that a clear of old trims needs. */
+        RESCUE,
+        /** The setting "Clear old ECU trims that starve a lean cylinder" is off. */
+        RESCUE_OFF
     }
 
     /** A pane with this trim in every cell of the ECU and this "Leave alone within" band, both in percent. */
@@ -70,11 +76,14 @@ final class VeTrimRide {
 
     /** {@link #on} for a caller on the event thread. */
     static void onThisThread(double trim, double band, Body body, With... with) throws Exception, IniParsingException {
-        body.run(new VeTrimRide(VeAutotuneTestModel.suspendSettingsIni(), trim / 100, band, Arrays.asList(with)));
+        List<With> withs = Arrays.asList(with);
+        body.run(new VeTrimRide(withs.contains(With.RESCUE) ? VeAutotuneTestModel.rescueSuspendIni()
+            : VeAutotuneTestModel.suspendSettingsIni(), trim / 100, band, withs));
     }
 
     private VeTrimRide(IniFileModel ini, double trim, double band, List<With> with) {
         closedLoop = with.contains(With.CLOSED_LOOP);
+        rescue = with.contains(With.RESCUE);
         ConfigurationImage image = VeAutotuneTestModel.image(true);
         if (!with.contains(With.TRIMS_NOT_COUNTED)) {
             image = VeAutotuneTestModel.ltftCorrecting(image);
@@ -88,9 +97,15 @@ final class VeTrimRide {
         VeLimits.DEFAULTS.save(settings);
         settings.setProperty(VeLimits.DONE_WITHIN_KEY, String.valueOf(band));
         settings.setProperty(VeLimits.DONE_WITHIN_MARKER_KEY, "true");
+        if (with.contains(With.RESCUE_OFF)) {
+            settings.setProperty(VeSettingsSection.RESCUE_KEY, "false");
+        }
         rig = new VeAutotuneLivePaneTest.Rig(ini, image,
             new double[][][]{VeAutotuneTestModel.trims(trim), VeAutotuneTestModel.trims(trim)}, settings);
         rig.pane.statusClock = () -> rig.time;
+        if (rescue) {
+            rig.pane.wallClock = () -> Math.round(rig.time * 1000);
+        }
         rig.pane.resetConfirm = (parent, text) -> true;
         rig.ecu.running = true;
     }
@@ -150,6 +165,12 @@ final class VeTrimRide {
         frame.put("ltftCorrecting", applied ? 1.0 : 0.0);
         frame.put("ltftCorrection1", 100 * trim[REAR]);
         frame.put("ltftCorrection2", 100 * trim[FRONT]);
+        if (rescue) {
+            // The session keeps the suspend armed; before Start and after Stop closed loop may run.
+            frame.put(VeLeanRescue.CORRECTION_STATE, !closedLoop && rig.pane.liveActive()
+                ? VeLeanRescue.STATE_SUSPENDED : 0);
+            frame.put("isLaunchCondition", 0.0);
+        }
         show(frame, dt);
     }
 

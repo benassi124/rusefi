@@ -8,6 +8,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.DoubleSupplier;
 
 import static com.rusefi.ui.widgets.tune.VeAutotuneTestModel.RPM_BINS;
 import static com.rusefi.ui.widgets.tune.VeTrimRide.FRONT;
@@ -15,15 +19,14 @@ import static com.rusefi.ui.widgets.tune.VeTrimRide.REAR;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A learned trim that takes fuel out ("minus trim") at high load, in a session that keeps the ECU's suspend armed
+ * A learned trim that takes fuel out ("minus trim") in a session that keeps the ECU's suspend armed
  * ([tag:ve_keep_armed]). Live tuning's need F is the VE that is right without the trim ([tag:ve_trim_floor]), so a cell
- * whose VE is right by itself is done and gets no fuel, while the wideband reads lean by the trim for as long as the
- * engine stays there: closed loop and trim learning are off until after Stop, so nothing takes the trim back.
+ * whose VE is right by itself gets no richer VE, while the cylinder runs lean by the trim, and the ECU takes no trim
+ * back before Stop. The clear of old trims ([tag:ve_trim_clear_loop_off]) sets such trims to 0: the VE stays right, at
+ * high load the lean reading gets its fuel ([tag:ve_reversion_adds_fuel]), and below high load the same.
  * <p>
- * These tests assert what live tuning does now. At high load that is a fault: it breaks the owner's rule that a lean
- * reading there gets fuel ([tag:ve_reversion_adds_fuel]), so a fix changes what they expect. The tests named "recordOf"
- * only pin what is next to it, below high load and with a trim that adds fuel, so that it does not change unnoticed;
- * they say nothing about right or wrong.
+ * The tests named "recordOf" only pin what is next to it, a trim that adds fuel, so that it does not change unnoticed;
+ * they say nothing about right or wrong. What makes a clear safe is tested in {@link VeTrimClearLoopOffTest}.
  */
 class VeMinusTrimHighLoadTest {
     /**
@@ -39,8 +42,13 @@ class VeMinusTrimHighLoadTest {
     private static final double SECONDS = 60;
     /** The steps {@link #hold} looks at the fuel in. */
     private static final double LOOK = 0.1;
-    /** The minus trims; the last one is as far as a remove limit (ltft_maxRemove) of 15 % lets them go. */
-    private static final double[] MINUS = {-0.05, -0.125, -0.15};
+    /**
+     * The minus trims: up to a remove limit (ltft_maxRemove) of 15 %, and the largest the firmware can hold. At -25 %
+     * a right cell reads 1.33 times its target, more than free air's limit on the other trigger.
+     */
+    private static final double[] MINUS = {-0.05, -0.125, -0.15, -0.25};
+    /** The fuel counts as right within this. */
+    private static final double RIGHT = 0.02;
 
     /** This trim in every cell of the high-load rows, or of the rows below them. */
     private static double[][] trims(double trim, boolean highLoad) {
@@ -51,13 +59,19 @@ class VeMinusTrimHighLoadTest {
         return trims;
     }
 
+    /** {@link #dyno(VeLiveDyno.Truth, double[][], double[][])} whose whole table is off by the same share. */
+    private static VeLiveDyno dyno(double off, double[][] rear, double[][] front) throws IniParsingException {
+        return dyno((c, rpm, load) -> 1 + off, rear, front);
+    }
+
     /**
      * An engine whose tune has closed loop, trim learning and "Suspend corrections after VE edits" on, with the limits
      * the tab ships with and its clear of old trims on.
-     * @param off the true VE over the table's, minus 1: above 0 for a table that is lean by itself
+     * @param truth the true VE over the table's: above 1 for a table that is lean by itself
      */
-    private static VeLiveDyno dyno(double off, double[][] rear, double[][] front) throws IniParsingException {
-        VeLiveDyno dyno = new VeLiveDyno(1, (c, rpm, load) -> 1 + off, 0.3, true, RPM_BINS, LOADS);
+    private static VeLiveDyno dyno(VeLiveDyno.Truth truth, double[][] rear, double[][] front)
+            throws IniParsingException {
+        VeLiveDyno dyno = new VeLiveDyno(1, truth, 0.3, true, RPM_BINS, LOADS);
         dyno.limit(VeLimits.DEFAULTS);
         dyno.detector = true;
         dyno.closedLoop = true;
@@ -73,15 +87,23 @@ class VeMinusTrimHighLoadTest {
         final double[] least = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
         final double[] most = {Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
         final double[] end = new double[2];
-        /** Whether the red card's guard found the cylinder lean at some moment. */
+        /** Seconds from the first look until the fuel was within {@link #RIGHT} for good, and until it was not lean. */
+        final double[] rightAfter = new double[2];
+        final double[] leanFor = new double[2];
+        /** For how many seconds the fuel was rich by more than {@link #RIGHT}. */
+        final double[] richSeconds = new double[2];
+        /** The red card's guard found the cylinder lean at some moment, and at the last one. */
         final boolean[] warned = new boolean[2];
+        final boolean[] warnedAtEnd = new boolean[2];
         /** The VE values the cell had, the one of Start first. */
         final List<List<Double>> ve = new ArrayList<>();
         final List<VeCellProposal> cell = new ArrayList<>();
         final VeLiveDyno dyno;
+        private final double from;
 
         Held(VeLiveDyno dyno) {
             this.dyno = dyno;
+            from = dyno.time;
         }
 
         void look(double rpm, double load) {
@@ -89,36 +111,53 @@ class VeMinusTrimHighLoadTest {
                 end[c] = dyno.pointError(c, rpm, load);
                 least[c] = Math.min(least[c], end[c]);
                 most[c] = Math.max(most[c], end[c]);
-                warned[c] |= dyno.guard.lean(c, dyno.newestFrame);
+                rightAfter[c] = Math.abs(end[c]) > RIGHT + 1e-3 ? dyno.time - from : rightAfter[c];
+                leanFor[c] = end[c] < -RIGHT - 1e-3 ? dyno.time - from : leanFor[c];
+                richSeconds[c] += end[c] > RIGHT + 1e-3 ? LOOK : 0;
+                warnedAtEnd[c] = dyno.guard.lean(c, dyno.newestFrame);
+                warned[c] |= warnedAtEnd[c];
+            }
+        }
+
+        /** Holds this point for these seconds, looking all the time. */
+        void hold(double rpm, double load, double seconds) {
+            for (double until = dyno.time + seconds; dyno.time < until - 1e-9; ) {
+                dyno.run(t -> new double[]{rpm, load, 30, 0}, LOOK);
+                look(rpm, load);
             }
         }
 
         String text() {
             return "end " + Arrays.toString(end) + " least " + Arrays.toString(least) + " most " + Arrays.toString(most)
-                + " VE " + ve + " " + dyno.writer.message();
+                + " right after " + Arrays.toString(rightAfter) + " lean for " + Arrays.toString(leanFor) + " VE " + ve
+                + " " + dyno.trimWrites.size() + " trim writes, " + dyno.writer.message();
         }
     }
 
     /**
-     * A session of {@link #SECONDS} at one cell, after 3 s there.
+     * The dyno at one cell, 3 s before Start and just started.
      * <p>
      * The suspend is armed already when the run begins, as it is for 20 s after any VE edit. On the real ECU a
      * high-load row has the trims as they were learned some time before: an engine waits for Start at idle, never at
      * high load, and from Start on the session keeps learning off. Without it the 3 s before Start are 3 s at the very
-     * cell with closed loop and learning on, in which the simulated ECU takes most of the trim back, and the fault does
-     * not show ({@link #atTheCellWithLearningOnTheSimulatedEcuTakesTheTrimBackBeforeStart}).
+     * cell with closed loop and learning on, in which the simulated ECU takes most of the trim back, and nothing is left
+     * to test ({@link #atTheCellWithLearningOnTheSimulatedEcuTakesTheTrimBackBeforeStart}).
      */
-    private static Held hold(double off, double trim, int row) throws IniParsingException {
-        VeLiveDyno dyno = dyno(off, trims(trim, row >= HIGH), trims(trim, row >= HIGH));
+    private static VeLiveDyno started(VeLiveDyno dyno, int row) {
         dyno.suspendedUntil = VeLiveDyno.SUSPEND_SECONDS;
-        VeLiveDyno.Scenario there = dyno.holdOwn(row, COL);
-        dyno.run(there, 3);
+        dyno.run(dyno.holdOwn(row, COL), 3);
         dyno.startLive();
-        Held held = new Held(dyno);
-        for (double end = dyno.time + SECONDS; dyno.time < end - 1e-9; ) {
-            dyno.run(there, LOOK);
-            held.look(RPM_BINS[COL], LOADS[row]);
-        }
+        return dyno;
+    }
+
+    /** A session of {@link #SECONDS} at one cell. */
+    private static Held hold(double off, double trim, int row) throws IniParsingException {
+        return hold(dyno(off, trims(trim, row >= HIGH), trims(trim, row >= HIGH)), row);
+    }
+
+    private static Held hold(VeLiveDyno dyno, int row) {
+        Held held = new Held(started(dyno, row));
+        held.hold(RPM_BINS[COL], LOADS[row], SECONDS);
         for (int c = 0; c < 2; c++) {
             held.ve.add(dyno.history()[c][row][COL]);
             held.cell.add(dyno.session.proposal(c, row, COL));
@@ -128,17 +167,47 @@ class VeMinusTrimHighLoadTest {
     }
 
     /**
-     * The session ran all the time and kept the suspend all the time; nothing moved a trim since Start. The light-load
-     * row is left out: a ride starts there with learning on, which goes on until the session's first keep-armed write.
+     * The session ran all the time and kept the suspend all the time, so nothing but a clear moved a trim since Start;
+     * every clear wrote only 0 and only over a minus trim. The light-load row is left out: a ride starts there with
+     * learning on, which goes on until the session's first keep-armed write.
      */
     private static void assertKept(VeLiveDyno dyno) {
         assertTrue(dyno.writer.active(), dyno.writer.message());
         assertFalse(dyno.keepArmedWrites.isEmpty());
         assertEquals(0, dyno.lapsedSeconds, 1e-9, "the suspend never ran out");
-        assertTrue(dyno.trimWrites.isEmpty(), "no trim is cleared");
+        boolean[][][] cleared = new boolean[2][LOADS.length][RPM_BINS.length];
+        for (double[] write : dyno.trimWrites) {
+            assertEquals(0, write[3], 0, "only ever 0");
+            assertTrue(write[4] < VeLeanRescue.CLEAR_BELOW, "only over a minus trim: " + write[4]);
+            cleared[(int) write[0] - 1][(int) write[1]][(int) write[2]] = true;
+        }
+        for (VeTrimClear.Record clear : dyno.clear.records()) {
+            assertNull(clear.ended);
+            assertEquals(clear.planned.size(), clear.cleared);
+            assertEquals(Boolean.TRUE, clear.saved);
+        }
         for (int c = 0; c < 2; c++) {
             for (int row = PART_LOAD; row < LOADS.length; row++) {
-                assertArrayEquals(dyno.flash[c][row], dyno.trims[c][row], 0, "the ECU learned no trim since Start");
+                for (int col = 0; col < RPM_BINS.length; col++) {
+                    if (cleared[c][row][col]) {
+                        assertEquals(0, dyno.trims[c][row][col], 0);
+                    } else {
+                        assertEquals(dyno.trimsAtStart[c][row][col], dyno.trims[c][row][col], 0,
+                            "the ECU learned no trim since Start");
+                    }
+                }
+            }
+        }
+    }
+
+    /** No trim is below -0.5 % in the 4 x 4 block around the cell, cylinder by cylinder. */
+    private static void assertBlockCleared(VeLiveDyno dyno, int row, String at) {
+        for (int c = 0; c < 2; c++) {
+            for (int r = Math.max(0, row - 1); r <= Math.min(LOADS.length - 1, row + 1); r++) {
+                for (int col = COL - 1; col <= COL + 1; col++) {
+                    assertTrue(dyno.trims[c][r][col] >= VeLeanRescue.CLEAR_BELOW, at + "row " + r + " column " + col
+                        + ": " + dyno.trims[c][r][col]);
+                }
             }
         }
     }
@@ -158,32 +227,43 @@ class VeMinusTrimHighLoadTest {
         String at = at(0, trim, row);
         assertEquals(0, held.dyno.ecu.edits, at + held.text());
         assertEquals(0, held.dyno.session.writes, at);
+        assertTrue(held.dyno.trimWrites.isEmpty(), at + "no trim is cleared");
         for (int c = 0; c < 2; c++) {
             assertEquals(1, held.ve.get(c).size(), at + held.text());
             assertEquals(trim, held.least[c], 1e-6, at + held.text());
             assertEquals(trim, held.most[c], 1e-6, at + held.text());
             assertEquals(1, held.cell.get(c).factor, 0.006, at + "F says that the VE is right");
             assertEquals(VeCellProposal.Status.WITHIN_DEADBAND, held.cell.get(c).status, at);
-            assertEquals("Done - move on", box(held, c, row), at);
         }
     }
 
+    /**
+     * A right cell: the trims around it are cleared as soon as 2 s of frames show it lean, its VE is never written, and
+     * from then on its fuel is right. At -25 % too.
+     */
     @Test
-    void aRightCellAtHighLoadStaysShortByItsMinusTrimForAWholeMinute() throws IniParsingException {
-        for (int row : new int[]{HIGH, TOP}) {
+    void aRightCellIsRightWithinThreeSecondsAndItsVeIsNeverWritten() throws IniParsingException {
+        for (int row : new int[]{PART_LOAD, HIGH, TOP}) {
             for (double trim : MINUS) {
                 Held held = hold(0, trim, row);
-                assertNothingWrittenAndOffByTheTrim(held, trim, row);
+                String at = at(0, trim, row) + held.text();
+                assertEquals(0, held.dyno.ecu.edits, at);
+                assertBlockCleared(held.dyno, row, at);
                 for (int c = 0; c < 2; c++) {
-                    // The reading is 5, 14 and 18 % lean: only the last one is over the red card's 15 %.
-                    assertEquals(trim == -0.15, held.warned[c], at(0, trim, row));
-                    assertNull(held.dyno.session.noMoreFuel(c, row, COL), "nothing says that no fuel is added");
+                    assertEquals(trim, held.least[c], 1e-6, at + "lean by the trim until then");
+                    assertTrue(held.rightAfter[c] <= 2.5, at);
+                    assertEquals(0, held.end[c], 1e-6, at);
+                    assertEquals(0, held.most[c], 1e-6, at + "never rich");
+                    assertEquals("Done - move on", box(held, c, row), at);
+                    // The reading is 5, 14, 18 and 33 % lean: the last two are over the red card's 15 %.
+                    assertEquals(row >= HIGH && trim <= -0.15, held.warned[c], at);
+                    assertFalse(held.warnedAtEnd[c], at);
                 }
             }
         }
     }
 
-    /** What the comment at {@link #hold} says about the simulated ECU: 3 s with learning on hide most of the fault. */
+    /** What the comment at {@link #started} says about the simulated ECU: 3 s with learning on hide most of the trim. */
     @Test
     void atTheCellWithLearningOnTheSimulatedEcuTakesTheTrimBackBeforeStart() throws IniParsingException {
         VeLiveDyno dyno = dyno(0, trims(-0.125, true), trims(-0.125, true));
@@ -194,19 +274,22 @@ class VeMinusTrimHighLoadTest {
         }
     }
 
-    /** A cell too lean by itself gets the fuel its VE lacks, is done then, and stays short by the whole trim. */
+    /** A cell too lean by itself gets the fuel its VE lacks by one VE write, and what the trim takes by the clear. */
     @Test
-    void aLeanCellAtHighLoadGetsFuelAndEndsShortByItsWholeMinusTrim() throws IniParsingException {
-        for (int row : new int[]{HIGH, TOP}) {
+    void aLeanCellGetsItsFuelByOneVeWriteAndTheTrimIsCleared() throws IniParsingException {
+        for (int row : new int[]{PART_LOAD, HIGH, TOP}) {
             for (double trim : MINUS) {
                 for (double off : new double[]{0.03, 0.06}) {
                     Held held = hold(off, trim, row);
                     String at = at(off, trim, row) + held.text();
                     assertEquals(1, held.dyno.session.writes, at);
+                    assertBlockCleared(held.dyno, row, at);
                     for (int c = 0; c < 2; c++) {
                         assertEquals(2, held.ve.get(c).size(), at);
                         assertEquals(1 + off, held.ve.get(c).get(1) / held.ve.get(c).get(0), 0.002, at);
-                        assertEquals(trim, held.end[c], 0.002, at);
+                        assertTrue(held.rightAfter[c] <= 2.5, at);
+                        assertEquals(0, held.end[c], 0.002, at);
+                        assertTrue(held.most[c] <= 0.002, at + "never rich");
                         assertEquals("Done - move on", box(held, c, row), at);
                     }
                 }
@@ -215,41 +298,44 @@ class VeMinusTrimHighLoadTest {
     }
 
     /**
-     * A cell too rich by itself: the trim floor ([tag:ve_trim_floor]) lets the VE go at most 2 % ahead of the trim.
-     * With a trim of -5 % fuel comes out down to that floor and the cell ends 2 % short; with a larger one nothing is
-     * written and the cell stays short by what its own extra fuel leaves of the trim.
+     * A cell too rich by itself: once its minus trims are cleared it runs rich by what its VE has too much, for as long
+     * as live tuning needs to take that out, about a second. With a trim of -5 % the VE first goes one step ahead of the
+     * trim ([tag:ve_trim_floor]); the cylinder then reads lean by that step, so the trims are cleared all the same, and
+     * the VE follows to the right value.
      */
     @Test
-    void aRichCellAtHighLoadEndsShortByWhatTheTrimFloorAllowsOrItsOwnFuelLeaves() throws IniParsingException {
-        for (int row : new int[]{HIGH, TOP}) {
-            for (double off : new double[]{-0.04, -0.08}) {
-                Held written = hold(off, -0.05, row);
-                String at = at(off, -0.05, row) + written.text();
-                for (int c = 0; c < 2; c++) {
-                    List<Double> ve = written.ve.get(c);
-                    assertTrue(ve.size() > 1 && ve.get(ve.size() - 1) < ve.get(0), at);
-                    assertEquals(-0.02, written.end[c], 0.002, at);
-                    assertEquals(row == TOP ? "Trim -5 % holds it - Move trims" : "Trim -5 % holds it - move on",
-                        box(written, c, row), at);
-                }
-            }
-            double[] short4 = {-0.089, -0.115};
-            double[] short8 = {-0.049, -0.076};
-            String[] trims = {"-13", "-15"};
-            for (int i = 0; i < trims.length; i++) {
-                double trim = MINUS[i + 1];
+    void aRichCellEndsRightAndIsRichForAMomentAfterTheClear() throws IniParsingException {
+        for (int row : new int[]{PART_LOAD, HIGH, TOP}) {
+            for (double trim : MINUS) {
                 for (double off : new double[]{-0.04, -0.08}) {
                     Held held = hold(off, trim, row);
                     String at = at(off, trim, row) + held.text();
-                    assertEquals(0, held.dyno.ecu.edits, at);
+                    assertBlockCleared(held.dyno, row, at);
                     for (int c = 0; c < 2; c++) {
-                        assertEquals((1 + trim) / (1 + off) - 1, held.end[c], 1e-6, at);
-                        assertEquals(off == -0.04 ? short4[i] : short8[i], held.end[c], 0.0006, at);
-                        assertEquals("Trim " + trims[i] + " % holds it - " + (row == TOP ? "Move trims" : "move on"),
-                            box(held, c, row), at);
+                        List<Double> ve = held.ve.get(c);
+                        assertEquals(1 + off, ve.get(ve.size() - 1) / ve.get(0), 0.003, at);
+                        assertEquals(0, held.end[c], 0.003, at);
+                        assertTrue(held.most[c] <= 1 / (1 + off) - 1 + 1e-6, at + "never richer than its VE is");
+                        assertTrue(held.rightAfter[c] <= 5, at);
+                        assertTrue(held.rightAfter[c] - held.leanFor[c] <= (trim == -0.05 ? 5 : 1), at);
+                        assertEquals("Done - move on", box(held, c, row), at);
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The setting "Clear old ECU trims that starve a lean cylinder" off: no trim is written, and the right cell stays
+     * lean by its trim. {@link #withTheSettingOffTheTabNamesTheTrim} has what the tab says then.
+     */
+    @Test
+    void withTheSettingOffNoTrimIsWrittenAndTheCellStaysLeanByIt() throws IniParsingException {
+        for (int row : new int[]{PART_LOAD, HIGH, TOP}) {
+            VeLiveDyno dyno = dyno(0, trims(-0.15, row >= HIGH), trims(-0.15, row >= HIGH));
+            dyno.rescueSetting = false;
+            Held held = hold(dyno, row);
+            assertNothingWrittenAndOffByTheTrim(held, -0.15, row);
         }
     }
 
@@ -262,13 +348,13 @@ class VeMinusTrimHighLoadTest {
     private static final double BEFORE = 5;
 
     /**
-     * Both cylinders over {@link #RIDDEN}, twice, with a trim of -12.5 % on the rear's high-load cells only. Here the
+     * Both cylinders over {@link #RIDDEN}, twice, with these trims on the high-load cells. Here the
      * suspend is not armed before Start: the engine waits for Start at light load with closed loop and learning on, as
      * on the dyno, which leaves the trims of the high-load cells as they are.
      * @param from the seconds of the ride from which on {@link Held} looks at the fuel
      */
-    private static Held ride(double off, double from) throws IniParsingException {
-        VeLiveDyno dyno = dyno(off, trims(-0.125, true), trims(0, true));
+    private static Held ride(double off, double rear, double front, double from) throws IniParsingException {
+        VeLiveDyno dyno = dyno(off, trims(rear, true), trims(front, true));
         VeLiveDyno.Scenario light = dyno.holdOwn(LIGHT, 1);
         dyno.run(light, 3);
         dyno.startLive();
@@ -294,66 +380,195 @@ class VeMinusTrimHighLoadTest {
         return held;
     }
 
-    /** Every cell right by itself: the ride writes nothing, and the rear is short by its trim wherever it goes. */
+    /**
+     * Every cell right by itself, both cylinders with minus trims of their own: no VE is written, and in the first round
+     * already each cylinder is right from the third cell on; the second round is right everywhere.
+     */
     @Test
-    void aRideOverRightCellsAtHighLoadLeavesTheCylinderWithTheMinusTrimShortEverywhere() throws IniParsingException {
-        Held held = ride(0, 0);
-        assertEquals(0, held.dyno.ecu.edits, held.text());
-        assertEquals(-0.125, held.least[REAR], 1e-6, held.text());
-        assertEquals(-0.125, held.most[REAR], 1e-6, held.text());
-        assertEquals(0, held.least[FRONT], 1e-6, held.text());
-        assertEquals(0, held.most[FRONT], 1e-6, held.text());
-        for (int[] cell : RIDDEN) {
+    void aRideOverRightCellsPutsBothCylindersOnTargetWithoutAVeWrite() throws IniParsingException {
+        for (double front : new double[]{0, -0.15}) {
+            Held all = ride(0, -0.125, front, 0);
+            assertEquals(0, all.dyno.ecu.edits, all.text());
+            assertTrue(all.rightAfter[REAR] <= 2 * (HOLD + SWEEP) + 2.5, all.text());
+            assertTrue(all.rightAfter[FRONT] <= 2 * (HOLD + SWEEP) + 2.5, all.text());
+            assertTrue(all.most[REAR] <= 1e-6 && all.most[FRONT] <= 1e-6, all.text());
+            Held second = ride(0, -0.125, front, ROUND);
             for (int c = 0; c < 2; c++) {
-                assertEquals(VeCellProposal.Status.WITHIN_DEADBAND,
-                    held.dyno.session.proposal(c, cell[0], cell[1]).status,
-                    "cylinder " + c + " cell " + Arrays.toString(cell));
+                assertEquals(0, second.least[c], 0.005, second.text());
+                assertEquals(0, second.most[c], 0.005, second.text());
+                for (int[] cell : RIDDEN) {
+                    assertEquals(VeCellProposal.Status.WITHIN_DEADBAND,
+                        second.dyno.session.proposal(c, cell[0], cell[1]).status,
+                        "cylinder " + c + " cell " + Arrays.toString(cell));
+                }
             }
         }
     }
 
-    /**
-     * Both tables 5 % lean: both cylinders get that 5 %. The front, without a trim, is on target in the second round;
-     * the rear's VE is as right and it stays short by its trim in every cell and between them.
-     */
+    /** Both tables 5 % lean, the rear with minus trims on top: both are on target in the second round. */
     @Test
-    void aRideOverLeanCellsAtHighLoadPutsOneCylinderOnTargetAndLeavesTheOneWithTheMinusTrimShort()
-            throws IniParsingException {
-        Held held = ride(0.05, ROUND);
-        assertEquals(-0.125, held.least[REAR], 0.01, held.text());
-        assertEquals(-0.125, held.most[REAR], 0.01, held.text());
-        assertEquals(0, held.least[FRONT], 0.01, held.text());
-        assertEquals(0, held.most[FRONT], 0.01, held.text());
-        for (int[] cell : RIDDEN) {
-            String at = "cell " + Arrays.toString(cell) + ": ";
-            for (int c = 0; c < 2; c++) {
-                assertTrue(held.dyno.history()[c][cell[0]][cell[1]].size() > 1, at + "the VE was written");
-                // cellError leaves the trim out: the VE by itself is right in both.
-                assertEquals(0, held.dyno.cellError(c, cell[0], cell[1]), 0.01, at + "cylinder " + c);
-            }
-        }
-    }
-
-    /**
-     * [tag:ve_trim_floor] Only a record of what happens below high load, not a statement that it is wrong: whether part
-     * load is meant to change is not decided. A right cell stays short by its trim here too, without a red card; a rich
-     * one is taken to at most 5 % ahead of its trim, where high load allows 2 %.
-     */
-    @Test
-    void recordOfPartLoadARightCellStaysShortByItsMinusTrimToo() throws IniParsingException {
-        for (double trim : MINUS) {
-            Held held = hold(0, trim, PART_LOAD);
-            assertNothingWrittenAndOffByTheTrim(held, trim, PART_LOAD);
-            assertFalse(held.warned[REAR] || held.warned[FRONT], "no red card below high load");
-        }
-        Held lean = hold(0.06, -0.125, PART_LOAD);
-        Held rich = hold(-0.08, -0.05, PART_LOAD);
-        Held held = hold(-0.08, -0.125, PART_LOAD);
-        assertEquals(0, held.dyno.ecu.edits, held.text());
+    void aRideOverLeanCellsPutsBothCylindersOnTarget() throws IniParsingException {
+        Held held = ride(0.05, -0.125, 0, ROUND);
         for (int c = 0; c < 2; c++) {
-            assertEquals(-0.125, lean.end[c], 0.002, lean.text());
-            assertEquals(-0.05, rich.end[c], 0.002, rich.text());
-            assertEquals(-0.049, held.end[c], 0.0006, held.text());
+            assertEquals(0, held.least[c], 0.01, held.text());
+            assertEquals(0, held.most[c], 0.01, held.text());
+            for (int[] cell : RIDDEN) {
+                String at = "cell " + Arrays.toString(cell) + " cylinder " + c;
+                assertTrue(held.dyno.history()[c][cell[0]][cell[1]].size() > 1, at + ": the VE was written");
+                assertEquals(0, held.dyno.cellError(c, cell[0], cell[1]), 0.01, at);
+            }
+        }
+    }
+
+    /**
+     * What the clear costs: the cells of the next RPM column are rich by themselves, and their minus trim is right for
+     * them. The clear at the first cell takes those trims too, so the next cell is rich by what its VE has too much when
+     * the engine gets there, until live tuning has taken that out: a little over two seconds.
+     */
+    @Test
+    void aNeighbourWhoseMinusTrimWasRightIsRichUntilItsVeFollows() throws IniParsingException {
+        double[] trims = {-0.05, -0.125, -0.15};
+        for (double trim : trims) {
+            double next = RPM_BINS[COL + 1];
+            VeLiveDyno dyno = started(dyno((c, rpm, load) -> 1 + trim * Math.min(1, Math.max(0,
+                (rpm - RPM_BINS[COL]) / (next - RPM_BINS[COL]))), trims(trim, true), trims(trim, true)), HIGH);
+            Held first = new Held(dyno);
+            first.hold(RPM_BINS[COL], LOADS[HIGH], 30);
+            Held there = new Held(dyno);
+            there.hold(next, LOADS[HIGH], 30);
+            for (int c = 0; c < 2; c++) {
+                String at = "trim " + trim + ": " + there.text();
+                assertEquals(0, first.end[c], 1e-6, at);
+                assertEquals(1 / (1 + trim) - 1, there.most[c], 1e-3, at);
+                assertTrue(there.rightAfter[c] <= 3, at);
+                assertTrue(there.least[c] >= -0.003, at + "never lean");
+                assertEquals(0, there.end[c], 0.003, at);
+            }
+            assertKept(dyno);
+        }
+    }
+
+    /**
+     * After Stop closed loop and trim learning come back: the fuel without them (VE and long-term trim) stays right, and
+     * the ECU learns no new minus trim, at a right cell and at one whose VE live tuning changed.
+     */
+    @Test
+    void afterStopTheFuelStaysRightAndNoMinusTrimComesBack() throws IniParsingException {
+        for (double off : new double[]{0, 0.06, -0.08}) {
+            VeLiveDyno dyno = started(dyno(off, trims(-0.125, true), trims(-0.125, true)), HIGH);
+            dyno.run(dyno.holdOwn(HIGH, COL), 40);
+            assertKept(dyno);
+            dyno.writer.stop("Stopped.");
+            Held held = new Held(dyno);
+            held.hold(RPM_BINS[COL], LOADS[HIGH], 140);
+            assertFalse(dyno.suspended());
+            for (int c = 0; c < 2; c++) {
+                assertEquals(0, held.least[c], 0.005, "table " + off + ": " + held.text());
+                assertEquals(0, held.most[c], 0.005, "table " + off + ": " + held.text());
+                assertEquals(0, dyno.trims[c][HIGH][COL], 0.005, "table " + off);
+            }
+        }
+    }
+
+    /**
+     * A minus trim that was right: the fuel is right and the VE rich by the trim. The tab takes its one step ahead of the
+     * trim ([tag:ve_trim_floor]: 2 % at high load, 5 % below), which makes the cylinder lean by that step and so sets off
+     * the clear itself. The cell is then rich by the trim less the step, for the second or so until its VE follows.
+     */
+    @Test
+    void aTrimThatWasRightIsClearedByTheTabsOwnStepAndTheCellIsRichForAMoment() throws IniParsingException {
+        for (int row : new int[]{PART_LOAD, HIGH, TOP}) {
+            double step = row >= HIGH ? VeTrimFloor.STEP_AHEAD_HIGH_LOAD : VeTrimFloor.STEP_AHEAD;
+            for (double trim : new double[]{-0.05, -0.125, -0.15}) {
+                Held held = hold(trim, trim, row);
+                String at = at(trim, trim, row) + held.text();
+                for (int c = 0; c < 2; c++) {
+                    assertEquals(-step, held.least[c], 0.002, at);
+                    // The VE is rounded up to the table's grid.
+                    assertEquals((1 - step) / (1 + trim) - 1, held.most[c], 0.003, at);
+                    assertTrue(held.richSeconds[c] <= 1.6, at + Arrays.toString(held.richSeconds));
+                    assertTrue(held.rightAfter[c] <= 5, at);
+                    assertEquals(0, held.end[c], 0.005, at);
+                    assertEquals(0, held.dyno.trims[c][row][COL], 0, at);
+                    assertEquals("Done - move on", box(held, c, row), at);
+                }
+            }
+        }
+    }
+
+    /** A second session after the first, with a ride at light load between them: right from its first moment on. */
+    @Test
+    void aSecondStartFindsTheFuelRight() throws IniParsingException {
+        VeLiveDyno dyno = started(dyno(0, trims(-0.125, true), trims(-0.125, true)), HIGH);
+        dyno.run(dyno.holdOwn(HIGH, COL), 30);
+        dyno.writer.stop("Stopped.");
+        dyno.run(dyno.holdOwn(LIGHT, 1), 60);
+        int cleared = dyno.trimWrites.size();
+        dyno.startLive();
+        dyno.run(dyno.holdOwn(LIGHT, 1), 3);
+        Held held = new Held(dyno);
+        held.hold(RPM_BINS[COL], LOADS[HIGH], 30);
+        assertEquals(0, dyno.ecu.edits, held.text());
+        assertEquals(cleared, dyno.trimWrites.size(), "nothing left to clear");
+        for (int c = 0; c < 2; c++) {
+            assertEquals(0, held.least[c], 0.005, held.text());
+            assertEquals(0, held.most[c], 0.005, held.text());
+        }
+    }
+
+    /**
+     * Restore starting VE after a session that cleared trims, with no trim moved: the ECU runs the VE of Start without
+     * the trims that took fuel out, so no cell gets less fuel than at Start.
+     */
+    @Test
+    void restoreStartingVeAfterAClearIsNeverLeanerThanAtStart() throws IniParsingException {
+        for (double off : new double[]{0, 0.06, -0.08}) {
+            VeLiveDyno dyno = dyno(off, trims(-0.125, true), trims(-0.125, true));
+            double[][][] atStart = new double[2][LOADS.length][RPM_BINS.length];
+            for (int c = 0; c < 2; c++) {
+                for (int row = 0; row < LOADS.length; row++) {
+                    for (int col = 0; col < RPM_BINS.length; col++) {
+                        atStart[c][row][col] = dyno.pointError(c, RPM_BINS[col], LOADS[row]);
+                    }
+                }
+            }
+            started(dyno, HIGH);
+            dyno.run(dyno.holdOwn(HIGH, COL), 30);
+            dyno.writer.stop("Stopped.");
+            if (off != 0) {
+                assertTrue(dyno.writer.restore(dyno.time));
+                // Before the suspend runs out: the ECU has learned nothing since.
+                dyno.run(dyno.holdOwn(HIGH, COL), 5);
+            }
+            for (int c = 0; c < 2; c++) {
+                for (int row = PART_LOAD; row < LOADS.length; row++) {
+                    for (int col = 0; col < RPM_BINS.length; col++) {
+                        assertTrue(dyno.pointError(c, RPM_BINS[col], LOADS[row]) >= atStart[c][row][col] - 1e-6,
+                            "table " + off + " row " + row + " column " + col);
+                    }
+                }
+                assertEquals(1 / (1 + off) - 1, dyno.pointError(c, RPM_BINS[COL], LOADS[HIGH]), 1e-3, "the VE of Start");
+            }
+        }
+    }
+
+    /** Apply after a session that cleared trims: it has nothing to move into the cell and leaves its VE right. */
+    @Test
+    void applyAfterAClearLeavesTheCellRight() throws IniParsingException {
+        for (double off : new double[]{0, 0.06, -0.08}) {
+            VeLiveDyno dyno = started(dyno(off, trims(-0.125, true), trims(-0.125, true)), HIGH);
+            dyno.run(dyno.holdOwn(HIGH, COL), 30);
+            dyno.writer.stop("Stopped.");
+            for (boolean fold : new boolean[]{false, true}) {
+                VeApplyPlan plan = new VeApplyPlan(dyno.ecu.ram, dyno.tunes, dyno.trims, new boolean[]{true, true},
+                    VeLimits.DEFAULTS, fold, 0.15);
+                com.opensr5.ConfigurationImage image = dyno.ecu.ram.clone();
+                plan.write(image);
+                for (int c = 0; c < 2; c++) {
+                    assertEquals(dyno.trueVe(c, RPM_BINS[COL], LOADS[HIGH]), dyno.tunes.get(c).readVe(image, HIGH, COL),
+                        0.2, "table " + off + " fold " + fold);
+                }
+            }
         }
     }
 
@@ -367,10 +582,14 @@ class VeMinusTrimHighLoadTest {
             for (double trim : new double[]{0.05, 0.10}) {
                 Held right = hold(0, trim, row);
                 assertNothingWrittenAndOffByTheTrim(right, trim, row);
+                for (int c = 0; c < 2; c++) {
+                    assertEquals("Done - move on", box(right, c, row), at(0, trim, row));
+                }
                 for (double off : new double[]{0.06, -0.08}) {
                     Held held = hold(off, trim, row);
                     String at = at(off, trim, row) + held.text();
                     assertEquals(1, held.dyno.session.writes, at);
+                    assertTrue(held.dyno.trimWrites.isEmpty(), at);
                     for (int c = 0; c < 2; c++) {
                         assertEquals(trim, held.end[c], 0.002, at);
                         assertEquals("Done - move on", box(held, c, row), at);
@@ -392,99 +611,254 @@ class VeMinusTrimHighLoadTest {
     /**
      * The pane in a kept session on an engine whose VE is right in this cell: the rear's trims are {@code rearTrim} and
      * the front has none. The engine idles at Start, then holds the cell for 30 s.
-     * @param judge gets what the cards say over the last 25 s, each text once: the readings come after the settling
+     * @param judge gets what the cards say over the first 5 s and over the 25 s after them, each text once
      */
-    private static void pane(double rearTrim, int row, int col, PaneJudge judge) throws Exception, IniParsingException {
+    private static void pane(double rearTrim, int row, int col, PaneJudge judge, VeTrimRide.With... with)
+            throws Exception, IniParsingException {
+        pane(rearTrim, row, col, ride -> { }, judge, with);
+    }
+
+    /** @param before what is different on this ECU, before Start */
+    private static void pane(double rearTrim, int row, int col, Consumer<VeTrimRide> before, PaneJudge judge,
+                             VeTrimRide.With... with) throws Exception, IniParsingException {
+        List<VeTrimRide.With> all = new ArrayList<>(Arrays.asList(with));
+        all.add(VeTrimRide.With.LEARNING);
         VeTrimRide.on(0, 2, ride -> {
             ride.rig.ecu.trims = new double[][][]{VeAutotuneTestModel.trims(rearTrim), VeAutotuneTestModel.trims(0)};
             ride.rig.ecu.keepArmedTaken = () -> { };
+            before.accept(ride);
             ride.start();
-            ride.hold(row, col, 5);
-            List<List<String>> cards = Arrays.asList(new ArrayList<>(), new ArrayList<>());
-            for (int i = 0; i < 250; i++) {
-                ride.hold(row, col, VeAutotunePane.TEST_FRAME_SECONDS);
-                ride.rig.pane.showStatus();
-                for (int table = 0; table < 2; table++) {
-                    String card = ride.rig.pane.statusStrip.textForUnitTest(table);
-                    if (!cards.get(table).contains(card)) {
-                        cards.get(table).add(card);
-                    }
-                }
-            }
+            List<List<String>> first = cards(ride, row, col, 5);
+            List<List<String>> then = cards(ride, row, col, 25);
             ride.upToDate();
             ride.rig.pane.showCockpit();
             assertTrue(ride.rig.pane.liveActive(), ride.rig.pane.liveState.getText());
             assertTrue(ride.rig.ecu.keepArmedWrites >= 5, "the session keeps the suspend");
-            assertEquals("Live tuning: 0 cells changed. Accel enrichment, closed loop and trim learning stay off until "
-                + "about 20 s after Stop: open the throttle gently.", ride.rig.pane.liveState.getText());
+            assertEquals((ride.rig.ecu.readWorks ? "" : "Trims not read for 30 s while fuel is added: none is taken out "
+                + "until they are. ") + "Live tuning: 0 cells changed. Accel enrichment, closed loop and trim learning "
+                + "stay off until about 20 s after Stop: open the throttle gently.", ride.rig.pane.liveState.getText());
             assertEquals(0, ride.rig.ecu.edits, "no VE write");
             assertEquals(VeAutotuneTestModel.REAR_VE, ride.ve(REAR, row, col), 1e-9);
-            assertEquals(rearTrim, ride.rig.ecu.trims[REAR][row][col], 1e-9, "no trim is cleared");
-            judge.of(ride, cards);
-        }, VeTrimRide.With.LEARNING);
+            assertEquals(Look.DONE, ride.look(REAR, row, col));
+            assertEquals("2 done, 0 still off", ride.counts());
+            judge.of(ride, first, then);
+        }, all.toArray(new VeTrimRide.With[0]));
     }
 
     private interface PaneJudge {
-        void of(VeTrimRide ride, List<List<String>> cards);
+        void of(VeTrimRide ride, List<List<String>> first, List<List<String>> then);
     }
 
-    /** The cell counts as Done, and the box, its line and the hover text say so with the trim beside it. */
-    private static void assertDone(VeTrimRide ride, int row, int col, String trim, String tenths) {
-        VeTableCells.Source source = ride.rig.pane.tableView.cells().source();
-        assertEquals(Look.DONE, ride.look(REAR, row, col));
-        assertEquals("2 done, 0 still off", ride.counts());
-        assertEquals("Done - move on", VeCockpit.cellStatus(source, REAR, row, col).text);
+    /** What each cylinder's card says while the engine holds the cell for these seconds. */
+    private static List<List<String>> cards(VeTrimRide ride, int row, int col, double seconds) {
+        List<List<String>> cards = Arrays.asList(new ArrayList<>(), new ArrayList<>());
+        for (int i = 0; i < Math.round(seconds / VeAutotunePane.TEST_FRAME_SECONDS); i++) {
+            ride.hold(row, col, VeAutotunePane.TEST_FRAME_SECONDS);
+            ride.rig.pane.showStatus();
+            for (int table = 0; table < 2; table++) {
+                String card = ride.rig.pane.statusStrip.textForUnitTest(table);
+                if (!cards.get(table).contains(card)) {
+                    cards.get(table).add(card);
+                }
+            }
+        }
+        return cards;
+    }
+
+    private static List<String> boxes(VeTrimRide ride) {
         List<String> boxes = new ArrayList<>();
         for (VeCellTarget.Target box : ride.rig.pane.cockpit.target.targets()) {
             boxes.add(box.status + ": " + box.detail);
         }
-        assertEquals(Collections.singletonList("Both done - move on: Average on target · band ± 2 % · ECU trim "
-            + trim + " %"), boxes);
-        String hover = ride.hover(REAR, row, col);
-        assertTrue(hover.startsWith("Done: reads within ± 2 % AFR error of its target without the ECU's trim, so it "
-            + "is left alone; none added so far. VE 50.0; ECU trim " + tenths + " % stays; "), hover);
+        return boxes;
     }
 
-    /** At -5 and -12.5 % the card says how lean the cylinder reads, and nothing on the screen asks for anything. */
-    @Test
-    void atHighLoadTheTabSaysDoneMoveOnWhileTheCardReadsLeanByTheMinusTrim() throws Exception, IniParsingException {
-        double[] trims = {-0.05, -0.125};
-        String[] cards = {"5 % lean, learning", "14 % lean, learning"};
-        String[] named = {"-5", "-13"};
-        String[] tenths = {"-5.0", "-12.5"};
-        for (int i = 0; i < trims.length; i++) {
-            int n = i;
-            pane(trims[n], PANE_HIGH, PANE_COL, (ride, seen) -> {
-                assertEquals(Collections.singletonList(cards[n]), seen.get(REAR));
-                assertEquals(Collections.singletonList("on target, learning"), seen.get(FRONT));
-                assertDone(ride, PANE_HIGH, PANE_COL, named[n], tenths[n]);
-            });
-        }
-    }
-
-    /** At -15 % the red card says that fuel is added. None is, for as long as the engine stays there. */
-    @Test
-    void atHighLoadTheRedCardSaysFuelIsAddedAtAMinusTrimOfFifteenWhileNoneIs() throws Exception, IniParsingException {
-        pane(-0.15, PANE_HIGH, PANE_COL, (ride, seen) -> {
-            assertEquals(Collections.singletonList("LEAN at high load: adding fuel. Back off the throttle."),
-                seen.get(REAR));
-            assertEquals(Collections.singletonList("on target, learning"), seen.get(FRONT));
-            VeStatus.Line card = ride.rig.pane.cylinderLine(REAR);
-            assertEquals(VeStatus.Level.DANGER, card.level);
-            assertDone(ride, PANE_HIGH, PANE_COL, "-15", "-15.0");
-        });
+    /** Details, the part about the clear of old trims. */
+    private static String clearDetails(VeTrimRide ride) {
+        String details = ride.rig.pane.detailsText();
+        return details.substring(details.indexOf("\n" + VeSettingsSection.RESCUE_TEXT));
     }
 
     /**
-     * The tab below high load, without a red card: only a record, as
-     * {@link #recordOfPartLoadARightCellStaysShortByItsMinusTrimToo}.
+     * The clear on the screen, in a kept session on an INI with the channels it needs: the card is on target from a few
+     * seconds on, the box says done, the line says what was cleared and why, and no VE was written. At -15 % the red
+     * card says "adding fuel" until then, which is true.
      */
     @Test
-    void recordOfPartLoadTheTabSaysDoneBesideALeanCard() throws Exception, IniParsingException {
-        pane(-0.15, PANE_PART_LOAD, PANE_PART_LOAD_COL, (ride, seen) -> {
-            assertEquals(Collections.singletonList("18 % lean, learning"), seen.get(REAR));
-            assertDone(ride, PANE_PART_LOAD, PANE_PART_LOAD_COL, "-15", "-15.0");
+    void theTabClearsTheTrimsAndTheCardIsOnTarget() throws Exception, IniParsingException {
+        double[] trims = {-0.05, -0.125, -0.15, -0.25};
+        String[] largest = {"-5", "-12", "-15", "-25"};
+        String[] lean = {"5.3", "14", "18", "33"};
+        for (int i = 0; i < trims.length; i++) {
+            int n = i;
+            pane(trims[n], PANE_HIGH, PANE_COL, (ride, first, then) -> {
+                assertEquals(trims[n] <= -0.15, first.get(REAR).contains(VeAutotunePane.LEAN_ADDING),
+                    first.toString());
+                assertFalse(first.get(REAR).contains(VeAutotunePane.LEAN_NO_MORE), first.toString());
+                assertEquals(Collections.singletonList("on target, learning"), then.get(REAR));
+                assertEquals(Collections.singletonList("on target, learning"), then.get(FRONT));
+                assertEquals(Collections.singletonList("Both done - move on: Average on target · band ± 2 %"),
+                    boxes(ride));
+                assertEquals(0, ride.rig.ecu.trims[REAR][PANE_HIGH][PANE_COL], 0);
+                assertEquals(9, ride.rig.ecu.trimWrites.size(), "the block, clipped at the table's edges");
+                assertEquals("Rear: cleared 9 old ECU trims near 4000 rpm, 90 kPa (largest " + largest[n] + " %); the "
+                    + "cylinder read " + lean[n] + " % lean there. This only adds fuel; nothing to do. The ECU was asked "
+                    + "to save them.", ride.rig.pane.trimClearState.getText());
+                String details = clearDetails(ride);
+                assertTrue(details.contains("\n  " + VeLiveWindow.CLEAR_ON_KEPT + "\n  Cuts it waits for: "), details);
+                assertTrue(details.contains("Rear near 4000 rpm, 90 kPa: read " + lean[n] + " % lean; 9 trims below "
+                    + "-0.5 % (largest " + largest[n] + " %), 9 written; read back: 9 cleared; save asked for. Now: 9 of "
+                    + "9 still at 0 or above -0.5 %."), details);
+                assertTrue(ride.rig.windowText.contains(VeLiveWindow.CLEARS_TRIMS_LOOP_OFF), ride.rig.windowText);
+                assertTrue(ride.rig.windowText.contains(VeLiveWindow.TRIMS_KEPT_CLEARED), ride.rig.windowText);
+                ride.stop();
+                String after = ride.rig.pane.liveState.getText();
+                assertTrue(after.contains("no cell changed. " + VeAutotunePane.ONLY_TRIMS_CLEARED.trim()), after);
+                assertFalse(after.contains("Nothing was changed"), after);
+            }, VeTrimRide.With.RESCUE);
+        }
+    }
+
+    /** What the tab says of a trim that no clear can take away: the card, its hover text and the box name it. */
+    private static void assertNamesTheTrim(VeTrimRide ride, List<List<String>> cards, String card, String trim) {
+        assertEquals(Collections.singletonList(card), cards.get(REAR));
+        assertEquals(Collections.singletonList("on target, learning"), cards.get(FRONT));
+        assertTrue(ride.rig.ecu.trimWrites.isEmpty(), "no trim is cleared");
+        assertEquals(Collections.singletonList("Trim " + trim + " % holds it - Move trims: Average on target · band "
+            + "± 2 % · ECU trim " + trim + " %"), boxes(ride));
+        ride.stop();
+        String after = ride.rig.pane.liveState.getText();
+        assertTrue(after.contains("Nothing was changed."), after);
+        assertFalse(after.contains(VeAutotunePane.ONLY_TRIMS_CLEARED), after);
+    }
+
+    private static void assertRedCardNamesTheTrim(VeTrimRide ride, String amount) {
+        VeStatus.Line card = ride.rig.pane.cylinderLine(REAR);
+        assertEquals(VeStatus.Level.DANGER, card.level);
+        assertEquals(VeAutotunePane.LEAN_NO_MORE, card.text);
+        assertEquals("LEAN at high load and no more fuel here (the ECU's learned trim takes " + amount + " % out here). "
+            + "End the pull now.", card.detail);
+    }
+
+    /** With the setting off no fuel is coming, and the tab does not say so: it names the trim. */
+    @Test
+    void withTheSettingOffTheTabNamesTheTrim() throws Exception, IniParsingException {
+        pane(-0.15, PANE_HIGH, PANE_COL, (ride, first, then) -> {
+            assertFalse(first.get(REAR).contains(VeAutotunePane.LEAN_ADDING), first.toString());
+            assertRedCardNamesTheTrim(ride, "15");
+            assertTrue(clearDetails(ride).contains("\n  Off: the setting is off.\n"), clearDetails(ride));
+            assertFalse(ride.rig.windowText.contains(VeLiveWindow.CLEARS_TRIMS_LOOP_OFF), ride.rig.windowText);
+            assertTrue(ride.rig.windowText.contains(VeLiveWindow.TRIMS_KEPT), ride.rig.windowText);
+            assertNamesTheTrim(ride, then, VeAutotunePane.LEAN_NO_MORE, "-15");
+        }, VeTrimRide.With.RESCUE, VeTrimRide.With.RESCUE_OFF);
+        pane(-0.125, PANE_HIGH, PANE_COL, (ride, first, then) ->
+            assertNamesTheTrim(ride, then, "14 % lean, learning", "-13"),
+            VeTrimRide.With.RESCUE, VeTrimRide.With.RESCUE_OFF);
+    }
+
+    /** The same on an INI without the channels the clear needs, and below high load, where no card is red. */
+    @Test
+    void onAnIniWithoutTheChannelsTheTabNamesTheTrim() throws Exception, IniParsingException {
+        pane(-0.15, PANE_HIGH, PANE_COL, (ride, first, then) -> {
+            assertFalse(first.get(REAR).contains(VeAutotunePane.LEAN_ADDING), first.toString());
+            assertRedCardNamesTheTrim(ride, "15");
+            assertTrue(clearDetails(ride).contains("\n  Off: the INI does not report " + VeLeanRescue.CORRECTION_STATE),
+                clearDetails(ride));
+            assertNamesTheTrim(ride, then, VeAutotunePane.LEAN_NO_MORE, "-15");
         });
+        pane(-0.05, PANE_HIGH, PANE_COL, (ride, first, then) ->
+            assertNamesTheTrim(ride, then, "5 % lean, learning", "-5"));
+        pane(-0.15, PANE_PART_LOAD, PANE_PART_LOAD_COL, (ride, first, then) ->
+            assertNamesTheTrim(ride, then, "18 % lean, learning", "-15"));
+    }
+
+    /**
+     * An ECU that takes no trim write, one whose trims cannot be read, and a VE override: the red card says "adding
+     * fuel" at most until the first clear has failed, then it names the trim.
+     */
+    @Test
+    void whereNoClearCanRunTheRedCardNamesTheTrim() throws Exception, IniParsingException {
+        pane(-0.15, PANE_HIGH, PANE_COL, ride -> {
+            ride.rig.ecu.trimWritesHold = false;
+            ride.rig.ecu.trimWritesAnswer = false;
+        }, (ride, first, then) -> {
+            assertRedCardNamesTheTrim(ride, "15");
+            assertEquals(Collections.singletonList(VeAutotunePane.LEAN_NO_MORE), then.get(REAR));
+            assertTrue(clearDetails(ride).contains("\n  Off until the next Start: "), clearDetails(ride));
+            assertTrue(boxes(ride).get(0).startsWith("Trim -15 % holds it - Move trims: "), boxes(ride).toString());
+        }, VeTrimRide.With.RESCUE);
+        pane(-0.15, PANE_HIGH, PANE_COL, ride -> ride.rig.ecu.readWorks = false, (ride, first, then) -> {
+            assertRedCardNamesTheTrim(ride, "15");
+            assertEquals(Collections.singletonList(VeAutotunePane.LEAN_NO_MORE), then.get(REAR));
+            assertTrue(ride.rig.ecu.trimWrites.isEmpty());
+        }, VeTrimRide.With.RESCUE);
+        pane(-0.15, PANE_HIGH, PANE_COL, (ride, first, then) -> {
+            assertFalse(first.get(REAR).contains(VeAutotunePane.LEAN_ADDING), first.toString());
+            assertRedCardNamesTheTrim(ride, "15");
+            assertEquals(Collections.singletonList(VeAutotunePane.LEAN_NO_MORE), then.get(REAR));
+            assertTrue(ride.rig.ecu.trimWrites.isEmpty());
+            // Move trims refuses a VE override, so the box does not send there.
+            assertEquals(Collections.singletonList("Trim -15 % holds it - move on: Average on target · band ± 2 %"),
+                boxes(ride));
+        }, VeTrimRide.With.RESCUE, VeTrimRide.With.OTHER_LOAD);
+    }
+
+    /**
+     * No clear can run, and a cell that was right for 30 s reads 15 % leaner by its VE. Its richer write comes once its
+     * average has followed, so the red card says "adding fuel" until then: the trim is not what makes it lean.
+     */
+    @Test
+    void aLeanReadingThatTheTrimDoesNotExplainSaysAddingFuel() throws Exception, IniParsingException {
+        for (double trim : new double[]{-0.025, -0.05, -0.125}) {
+            VeTrimRide.on(0, 2, ride -> {
+                ride.rig.ecu.trims = new double[][][]{VeAutotuneTestModel.trims(trim), VeAutotuneTestModel.trims(0)};
+                ride.rig.ecu.keepArmedTaken = () -> { };
+                ride.start();
+                ride.hold(PANE_HIGH, PANE_COL, 30);
+                double before = ride.ve(REAR, PANE_HIGH, PANE_COL);
+                List<String> red = redTexts(ride, 40, () -> 1.15, () -> ride.ve(REAR, PANE_HIGH, PANE_COL) > before);
+                assertEquals(Collections.singletonList(VeAutotunePane.LEAN_ADDING), red, "trim " + trim);
+                assertTrue(ride.ve(REAR, PANE_HIGH, PANE_COL) > 1.05 * before,
+                    before + " -> " + ride.ve(REAR, PANE_HIGH, PANE_COL));
+                assertTrue(ride.rig.ecu.trimWrites.isEmpty());
+            }, VeTrimRide.With.LEARNING, VeTrimRide.With.RESCUE, VeTrimRide.With.RESCUE_OFF);
+        }
+    }
+
+    /**
+     * The rear's red card texts while the engine holds the cell, a text again only after another one.
+     *
+     * @param reads how lean the cylinder reads by its VE, asked for each frame
+     * @param end stops before the time is over
+     */
+    private static List<String> redTexts(VeTrimRide ride, double seconds, DoubleSupplier reads, BooleanSupplier end) {
+        List<String> red = new ArrayList<>();
+        long frames = Math.round(seconds / VeAutotunePane.TEST_FRAME_SECONDS);
+        for (int i = 0; i < frames && !end.getAsBoolean(); i++) {
+            ride.reads = reads.getAsDouble();
+            ride.hold(PANE_HIGH, PANE_COL, VeAutotunePane.TEST_FRAME_SECONDS);
+            VeStatus.Line card = ride.rig.pane.leanWarning(REAR);
+            if (card != null && !end.getAsBoolean() && (red.isEmpty() || !red.get(red.size() - 1).equals(card.text))) {
+                red.add(card.text);
+            }
+        }
+        return red;
+    }
+
+    /** A right cell under a trim that stays, with readings that scatter by 3 %: the red card keeps its words. */
+    @Test
+    void theRedCardNamesTheTrimWithoutFlicker() throws Exception, IniParsingException {
+        for (int seed = 1; seed <= 5; seed++) {
+            Random random = new Random(seed);
+            VeTrimRide.on(0, 2, ride -> {
+                ride.rig.ecu.trims = new double[][][]{VeAutotuneTestModel.trims(-0.15), VeAutotuneTestModel.trims(0)};
+                ride.rig.ecu.keepArmedTaken = () -> { };
+                ride.start();
+                List<String> red = redTexts(ride, 33, () -> 1 + 0.03 * random.nextGaussian(), () -> false);
+                assertTrue(red.size() <= 2, red.toString());
+                assertEquals(VeAutotunePane.LEAN_NO_MORE, red.get(red.size() - 1));
+            }, VeTrimRide.With.LEARNING, VeTrimRide.With.RESCUE, VeTrimRide.With.RESCUE_OFF);
+        }
     }
 
     /** The tab with a trim that adds fuel, a record as {@link #recordOfAPlusTrimTheCellEndsRichByTheTrim}. */
@@ -495,10 +869,15 @@ class VeMinusTrimHighLoadTest {
         String[] named = {"+5", "+10"};
         for (int i = 0; i < trims.length; i++) {
             int n = i;
-            pane(trims[n], PANE_HIGH, PANE_COL, (ride, seen) -> {
-                assertEquals(Collections.singletonList(cards[n]), seen.get(REAR));
-                assertDone(ride, PANE_HIGH, PANE_COL, named[n], named[n] + ".0");
-            });
+            pane(trims[n], PANE_HIGH, PANE_COL, (ride, first, then) -> {
+                assertEquals(Collections.singletonList(cards[n]), then.get(REAR));
+                assertTrue(ride.rig.ecu.trimWrites.isEmpty());
+                assertEquals(Collections.singletonList("Both done - move on: Average on target · band ± 2 % · ECU trim "
+                    + named[n] + " %"), boxes(ride));
+                String hover = ride.hover(REAR, PANE_HIGH, PANE_COL);
+                assertTrue(hover.startsWith("Done: reads within ± 2 % AFR error of its target without the ECU's trim, so "
+                    + "it is left alone; none added so far. VE 50.0; ECU trim " + named[n] + ".0 % stays; "), hover);
+            }, VeTrimRide.With.RESCUE);
         }
     }
 }

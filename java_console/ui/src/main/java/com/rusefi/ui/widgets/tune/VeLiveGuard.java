@@ -1,6 +1,9 @@
 package com.rusefi.ui.widgets.tune;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.List;
 
 /**
@@ -20,6 +23,8 @@ final class VeLiveGuard {
     static final double LEAN_SECONDS = 0.5;
     /** The report stays this long after the last lean reading, so it does not flicker. */
     static final double LEAN_SHOW_SECONDS = 1;
+    /** {@link #meanLeanness} goes over this long: one frame alone is too noisy to choose the warning's words by. */
+    static final double MEAN_SECONDS = 1;
 
     private final List<VeAutotune> tunes;
     /** Per table, the rows where a lean reading is warned of. */
@@ -29,12 +34,15 @@ final class VeLiveGuard {
     /** Per table, the operating point (rpm and load axis values) of the newest lean reading. */
     private final double[] leanX;
     private final double[] leanY;
+    /** Per table, {time, lambda over target} of the usable readings of the last {@link #MEAN_SECONDS}. */
+    private final List<Deque<double[]>> readings = new ArrayList<>();
 
     VeLiveGuard(List<VeAutotune> tunes, VeLimits limits) {
         this.tunes = tunes;
         warningRows = new boolean[tunes.size()][];
         for (int t = 0; t < tunes.size(); t++) {
             warningRows[t] = tunes.get(t).warningRows(limits);
+            readings.add(new ArrayDeque<>());
         }
         leanSince = new double[tunes.size()];
         lastLean = new double[tunes.size()];
@@ -60,6 +68,8 @@ final class VeLiveGuard {
         boolean fuelled = running && (held & LEAN_ON_PURPOSE) == 0 && !afterStart;
         for (int c = 0; c < tunes.size(); c++) {
             VeAutotune tune = tunes.get(c);
+            keepReading(readings.get(c), frame.time,
+                fuelled && wideband[c] == null ? tune.leanness(frame.values) : Double.NaN);
             boolean lean = fuelled && wideband[c] == null && highLoad(tune, warningRows[c], frame)
                 && tune.leannessForWarning(frame.values) > 1 + LEAN_SHARE;
             leanSince[c] = !lean ? Double.NaN : Double.isNaN(leanSince[c]) ? frame.time : leanSince[c];
@@ -69,6 +79,20 @@ final class VeLiveGuard {
                 leanY[c] = tune.ve.yValue(frame.values);
             }
         }
+    }
+
+    private static void keepReading(Deque<double[]> readings, double time, double leanness) {
+        if (Double.isFinite(leanness)) {
+            readings.addLast(new double[]{time, leanness});
+        }
+        while (!readings.isEmpty() && !(time - readings.peekFirst()[0] <= MEAN_SECONDS)) {
+            readings.removeFirst();
+        }
+    }
+
+    /** The mean of lambda over target over the last {@link #MEAN_SECONDS} of the table's cylinder; NaN without one. */
+    double meanLeanness(int table) {
+        return readings.get(table).stream().mapToDouble(reading -> reading[1]).average().orElse(Double.NaN);
     }
 
     private static boolean highLoad(VeAutotune tune, boolean[] rows, VeAutotuneFrame frame) {

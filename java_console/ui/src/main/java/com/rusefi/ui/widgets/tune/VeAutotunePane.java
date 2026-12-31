@@ -3137,6 +3137,7 @@ public final class VeAutotunePane extends JPanel {
                     trimsReadHere();
                 }
                 previewTrims(read);
+                clearsSeen();
             }
         });
     }
@@ -3158,6 +3159,14 @@ public final class VeAutotunePane extends JPanel {
         }
         trimsReadHere();
         previewTrims(read);
+        clearsSeen();
+    }
+
+    /** [tag:ve_lean_rescue] {@link #trims} was read just now: it shows what the session's clears did. */
+    private void clearsSeen() {
+        if (trims != null && trimClear != null) {
+            trimClear.trimsRead();
+        }
     }
 
     private void previewTrims(@Nullable double[][][] read) {
@@ -4376,11 +4385,12 @@ public final class VeAutotunePane extends JPanel {
         VeAutotune first = previews.get(0).tune;
         // [tag:ve_warning_rows_text] The lean sentence names the load of the first table's warning rows.
         // [tag:ve_lug_filter] And the lugging filter's zone, where the first table's load is MAP.
-        return VeLiveWindow.withLugFilter(VeLiveWindow.withWarningLoad(VeLiveWindow.text(limits,
+        String text = VeLiveWindow.withLugFilter(VeLiveWindow.withWarningLoad(VeLiveWindow.text(limits,
             first.highLoadFrom(limits), startTrims(bankTrims), writer != null, finishes, trimsLearn(),
             closedLoopDuringWrites(), clearsTrims(), keepsArmed() ? suspended() : null,
             VeKeepArmed.learnsAfterStop(tuneLearnsTrims(), keepsArmed()), trimLoad(), shownEnrichment.startSentence()),
             first.warningLoad(limits)), first.lugSentence(limits));
+        return loopHeldOff() ? VeLiveWindow.withLoopOff(text) : text;
     }
 
     /**
@@ -4808,7 +4818,8 @@ public final class VeAutotunePane extends JPanel {
         }
         if (holdsStart) {
             // Start's move of the learned trims did change the VE.
-            return tables + (liveTrimFreeVe != null || changed > 0 ? "" : " Nothing was changed.");
+            return tables + (liveTrimFreeVe != null || changed > 0 ? "" : clearedTrims() ? ONLY_TRIMS_CLEARED
+                : trimClear != null && trimClear.unread() ? TRIMS_MAYBE_CLEARED : " Nothing was changed.");
         }
         if (restorable) {
             return tables;
@@ -4816,6 +4827,33 @@ public final class VeAutotunePane extends JPanel {
         // The tables are read anew with another INI: the tab's own Burn does not know this VE any more.
         return tables + " " + (burnRefused() ? burnAdvice() : NOT_BURNED + " press " + TuningToolbarWidget.BURN
             + " in Tuning to keep it") + (liveTrimFreeVe != null ? "." : ", or Undo in Tuning.");
+    }
+
+    /** [tag:ve_lean_rescue] After a session whose only change was a trim clear, instead of "Nothing was changed.". */
+    static final String ONLY_TRIMS_CLEARED = " Old ECU trims were cleared.";
+
+    /** The same where a clear's zeros went out and the trims were not read since ({@link VeTrimClear.Record#unread}). */
+    static final String TRIMS_MAYBE_CLEARED = " Old ECU trims may have been cleared: they were not read back.";
+
+    /** [tag:ve_lean_rescue] A clear of the session set trims of the ECU to 0, as its read-back or a later read shows. */
+    private boolean clearedTrims() {
+        if (trimClear == null) {
+            return false;
+        }
+        for (VeTrimClear.Record clear : trimClear.records()) {
+            double[][] bank = clear.checked ? null : bankRead(clear);
+            if (clear.cleared > 0 || bank != null && VeTrimClear.stillClear(clear, bank) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The clear's bank as read last, null where it was not read since the clear's zeros went out. */
+    @Nullable
+    private double[][] bankRead(VeTrimClear.Record clear) {
+        return trims == null || clear.unread() || clear.bank < 1 || clear.bank > trims.length ? null
+            : trims[clear.bank - 1];
     }
 
     /** What the not-burned line asks for, from the record ([tag:ve_trim_move]). */
@@ -6694,8 +6732,46 @@ public final class VeAutotunePane extends JPanel {
         if (why == null && guard.leanHeldByLocks(t)) {
             why = LEAN_WHY_ON_LOCKED;
         }
+        if (why == null) {
+            why = leanByLeftTrim(t, cell[0], cell[1]);
+        }
         return why == null ? new VeStatus.Line(VeStatus.Level.DANGER, LEAN_ADDING)
             : new VeStatus.Line(VeStatus.Level.DANGER, LEAN_NO_MORE, String.format(Locale.ROOT, LEAN_NO_MORE_DETAIL, why));
+    }
+
+    /** Why a lean reading gets no fuel where only the ECU's learned trim makes it lean ([tag:ve_trim_clear_loop_off]). */
+    static final String LEAN_WHY_TRIM = "the ECU's learned trim takes %s %% out here";
+
+    /**
+     * [tag:ve_trim_clear_loop_off] The trim explains a lean reading where the cylinder would read no leaner than this
+     * without it: wide enough for readings that move about their target. A richer write of no more than this does not
+     * end the lean reading, so it is not worth saying "adding fuel" for.
+     */
+    static final double LEAN_BY_TRIM = 0.04;
+
+    /**
+     * [tag:ve_trim_clear_loop_off] {@link #LEAN_WHY_TRIM} where no fuel that ends it is coming to the cell although its
+     * cylinder runs lean: without the ECU's trim the readings of the last second are right, so no such write will
+     * follow, and no trim clear can take the trim away. Null where that fuel is coming, or the VE makes it lean too: a
+     * cell that was right until now gets its richer write only once its average has followed.
+     */
+    @Nullable
+    private String leanByLeftTrim(int t, int row, int col) {
+        VeAutotune tune = writer.session.tunes.get(t);
+        double trim = tune.appliedTrim(latest);
+        if (trimClearReady(t) || !(trim <= VeLeanRescue.MAX_APPLIED_TRIM)) {
+            return null;
+        }
+        VeCellProposal cell = writer.session.proposal(t, row, col);
+        if (cell.newVe > cell.oldVe * (1 + LEAN_BY_TRIM) || !(guard.meanLeanness(t) * (1 + trim) < 1 + LEAN_BY_TRIM)) {
+            return null;
+        }
+        return String.format(Locale.ROOT, LEAN_WHY_TRIM, VeTableCells.amount(-trim * 100));
+    }
+
+    /** [tag:ve_trim_clear_loop_off] A trim clear of the session's table can begin as soon as the frames call for one. */
+    private boolean trimClearReady(int t) {
+        return trimClear != null && writer.session.writable(t) && trimClear.ready() && rescueBlocked() == null;
     }
 
     /**
@@ -6814,7 +6890,7 @@ public final class VeAutotunePane extends JPanel {
             public boolean linkFree() {
                 // A tune review: Tuning checks that the ECU's RAM does not change under it.
                 return !(sequence != null && sequence.busy() || debtCheck != null && debtCheck.busy()
-                    || trimClear != null && trimClear.busy() || context.isTuneReviewInProgress());
+                    || trimClear != null && trimClear.holdsLink() || context.isTuneReviewInProgress());
             }
         };
     }
@@ -6905,6 +6981,23 @@ public final class VeAutotunePane extends JPanel {
         return settingsSection.rescue.isSelected();
     }
 
+    /** The tune's closed loop, and its "Suspend corrections after VE edits". */
+    private static final String CLOSED_LOOP_SETTING = "fuelClosedLoopCorrectionEnabled";
+    private static final String DETECTOR_SETTING = "isTuningDetectorEnabled";
+    /**
+     * [tag:ve_trim_clear_loop_off] The suspend counts as over this long before its 20 s are up: for the time a write
+     * needs to reach the ECU, and for two clocks. A kept session renews it every
+     * {@link VeKeepArmed#KEEP_ARMED_SECONDS}, so a clear has far more time than it needs.
+     */
+    static final double SUSPEND_MARGIN_SECONDS = 2;
+
+    /** The image holds this setting, and it is on, or off; false where the INI or the image has no such setting. */
+    private static boolean settingIs(@Nullable IniFileModel ini, @Nullable ConfigurationImage image, String name,
+                                     boolean on) {
+        Double value = ini == null || image == null ? null : VeAutotune.setting(ini, image, name);
+        return value != null && value >= 0.5 == on;
+    }
+
     /** A new session's trim clears: none is carried over from an earlier session. */
     private void startTrimClear(List<VeAutotune> tunes) {
         if (trimClear != null) {
@@ -6912,20 +7005,51 @@ public final class VeAutotunePane extends JPanel {
         }
         rescue = new VeLeanRescue(ini, tunes);
         VeLiveWriter session = writer;
+        IniFileModel model = ini;
         trimClearLine = "";
         trimClearShownUntil = Double.NEGATIVE_INFINITY;
         trimClear = new VeTrimClear(ecu, tunes.size(), new VeTrimClear.Facts() {
             /**
-             * [tag:ve_keep_armed_learns_no_trims] Not in a session that keeps the suspend armed: there the ECU's
-             * closed loop corrects only while the suspend has lapsed, and then it learns trims again, so a clear
-             * planned from a read could take fuel out of a trim that grew meanwhile. What Start does and Details say
-             * that old trims are not cleared during such a session.
+             * [tag:ve_keep_armed_learns_no_trims] A clear that begins on the short-term trim does not run in a session
+             * that keeps the suspend armed: there the ECU's closed loop corrects only while the suspend has lapsed, and
+             * then it learns trims again, so a clear planned from a read could take fuel out of a trim that grew
+             * meanwhile. Such a session clears old trims while the suspend holds ({@link #onLoopOff}).
              */
             @Override
             public boolean on() {
-                return rescueOn() && writer == session && writer.active() && !keptArmed()
+                return onLoopOff() && !keptArmed();
+            }
+
+            @Override
+            public boolean onLoopOff() {
+                // In Tuning's Manual write mode nothing goes out by itself. In the other pauses the suspend is still
+                // kept, so the ECU takes no trim back, and a lean cylinder gets its fuel all the same.
+                return rescueOn() && writer == session && writer.active() && !ecu.manualWrite()
                     && !context.isTuneReviewInProgress()
                     && !(sequence != null && sequence.busy() || debtCheck != null && debtCheck.busy());
+            }
+
+            /**
+             * [tag:ve_trim_clear_loop_off] The settings are read from the ECU's RAM, not from the tune shown: an edit
+             * on its way there does not count yet.
+             */
+            @Override
+            public double learnsNothingUntil() {
+                ConfigurationImage ram = ecu.ram();
+                if (settingIs(model, ram, CLOSED_LOOP_SETTING, false)) {
+                    return Double.POSITIVE_INFINITY;
+                }
+                return keptArmed() && settingIs(model, ram, DETECTOR_SETTING, true)
+                    ? writer.keepArmed().tookAt() + VeKeepArmed.SUSPEND_SECONDS - SUSPEND_MARGIN_SECONDS : Double.NaN;
+            }
+
+            @Override
+            public boolean learnsNothingOnLink(double until) {
+                // The link's thread alone changes this copy of the ECU's RAM, so an edit sent before now is in it.
+                ConfigurationImage ram = ecu.ram();
+                return wallClock.getAsLong() - frameMillis <= VeTrimClear.MAX_FRAME_GAP * 1000
+                    && (settingIs(model, ram, CLOSED_LOOP_SETTING, false)
+                    || Double.isFinite(until) && settingIs(model, ram, DETECTOR_SETTING, true));
             }
 
             @Override
@@ -6962,6 +7086,7 @@ public final class VeAutotunePane extends JPanel {
             if (trims == null || !Arrays.deepEquals(trims, read)) {
                 showTrims(read);
             }
+            clearsSeen();
         }, clear -> {
             // The line shows for a while; Details keeps it, and why no clear runs until the next Start.
             String line = clear.refused ? trimClear.off() : clear.cleared > 0 ? VeTrimClear.line(clear) : null;
@@ -7041,21 +7166,17 @@ public final class VeAutotunePane extends JPanel {
             text.append("Off: the setting is off.");
         } else if (blocked != null && !blocked.startsWith("Waiting")) {
             text.append(blocked);
-        } else if (closedLoopOffInTune()) {
-            // [tag:ve_keep_armed_learns_no_trims] The clear needs the ECU's closed loop correcting on every frame it
-            // looks at (VeLeanRescue.triggers); with closed loop off in the tune the ECU never reports it so. An INI
-            // that does not report the setting says nothing about it, so this line needs the setting read as off.
-            text.append(VeLiveWindow.CLEAR_OFF_NO_CLOSED_LOOP);
-        } else if (keepsArmed()) {
-            // [tag:ve_keep_armed_learns_no_trims] A session started now keeps the suspend, and with it closed loop, off
-            // from Start to Stop: the clear never runs in it (its Facts.on() asks !keptArmed()), whatever it waits for.
-            text.append(VeLiveWindow.CLEAR_OFF_KEPT);
         } else if (blocked != null) {
             off = false;
             text.append(blocked);
         } else if (trimClear != null && trimClear.off() != null) {
             off = false;
             text.append("Off until the next Start: ").append(trimClear.off());
+        } else if (loopHeldOff()) {
+            // [tag:ve_trim_clear_loop_off] The clear goes by the wideband. An INI that does not report the closed loop
+            // setting says nothing about it, so the first line needs the setting read as off.
+            off = false;
+            text.append(closedLoopOffInTune() ? VeLiveWindow.CLEAR_ON_NO_CLOSED_LOOP : VeLiveWindow.CLEAR_ON_KEPT);
         } else {
             off = false;
             text.append(String.format(Locale.ROOT, "On while live tuning writes: clears an old negative trim when the "
@@ -7078,12 +7199,11 @@ public final class VeAutotunePane extends JPanel {
                 + "what the newest read of the trims shows)");
         }
         for (VeTrimClear.Record clear : clears) {
-            double[][] bank = trims != null && clear.bank >= 1 && clear.bank <= trims.length ? trims[clear.bank - 1]
-                : null;
-            text.append("\n  ").append(VeTrimClear.detail(clear, bank));
+            text.append("\n  ").append(VeTrimClear.detail(clear, bankRead(clear)));
         }
         text.append("\n  Largest negative trims in the ECU now (read at every connect and during live tuning): ")
-            .append(largestNegativeTrims()).append('\n');
+            .append(trimClear != null && trimClear.unread() ? "not read since the last clear." : largestNegativeTrims())
+            .append('\n');
         return text.toString();
     }
 
@@ -7154,6 +7274,14 @@ public final class VeAutotunePane extends JPanel {
         return detector != null && detector >= 0.5 && closedLoopOn();
     }
 
+    /**
+     * [tag:ve_trim_clear_loop_off] In a session that starts now the ECU's closed loop is held off: by the tune, or by the
+     * suspend the session keeps.
+     */
+    private boolean loopHeldOff() {
+        return closedLoopOffInTune() || keepsArmed();
+    }
+
     /** [tag:ve_lean_rescue] Old trims that starve a cylinder can be cleared in a session that starts now. */
     private boolean clearsTrims() {
         String blocked = rescueBlocked();
@@ -7186,7 +7314,8 @@ public final class VeAutotunePane extends JPanel {
     /**
      * During live tuning the trims are read when a leaner write waits for them ([tag:ve_trim_floor]), every
      * {@link #LIVE_TRIM_SECONDS} while the ECU learns them, after a reconnect, and once the engine has run on a connection
-     * whose stored trims may have landed late ([tag:ve_trim_load]; none is read before that), each at most every
+     * whose stored trims may have landed late ([tag:ve_trim_load]; none is read before that), and after a trim clear
+     * that was not read back ([tag:ve_lean_rescue]), each at most every
      * {@link #LIVE_TRIM_WANTED_SECONDS}. None is asked for while a write is on its way or a richer one is due, as it
      * would share the link with the upload; a read already on the link gives way between its pieces
      * ({@link #liveUploadWaits}). A session whose starting VE holds moved trims stops when the trims after a reconnect
@@ -7216,6 +7345,8 @@ public final class VeAutotunePane extends JPanel {
         for (int t = 0; t < writer.session.tunes.size(); t++) {
             wanted |= writer.session.wantsTrims(t);
         }
+        // [tag:ve_lean_rescue] A clear that was not read back: until a read, no trim of its cells is known.
+        wanted |= trimClear != null && trimClear.unread();
         boolean check = liveTrimCheck && ecu.connection() != null;
         boolean soon = now - liveTrimAskedAt < LIVE_TRIM_WANTED_SECONDS;
         boolean ran = runReadDue;
@@ -7284,6 +7415,7 @@ public final class VeAutotunePane extends JPanel {
             if (before == null || !Arrays.deepEquals(before, read)) {
                 showTrims(read);
             }
+            clearsSeen();
         }, () -> liveUploadWaits);
     }
 
@@ -7782,7 +7914,7 @@ public final class VeAutotunePane extends JPanel {
 
         @Override
         public double ecuTrim(int table, int row, int col) {
-            return trimNow(tune(table), row, col);
+            return clearUnread(table, row, col) ? Double.NaN : trimNow(tune(table), row, col);
         }
 
         @Override
@@ -7790,10 +7922,41 @@ public final class VeAutotunePane extends JPanel {
             VeAutotune tune = tune(table);
             double[][] bank = newerTrims(tune);
             int session = sessionIndex(tune);
+            if (clearUnread(table, row, col)) {
+                return 0;
+            }
             if (bank == null && session >= 0) {
                 bank = writer.session.lastTrims(session);
             }
             return bank == null ? tune.trim(row, col) : bank[row][col];
+        }
+
+        /** [tag:ve_lean_rescue] A clear sent this cell a 0, and no trims were read since: its trim is not known. */
+        private boolean clearUnread(int table, int row, int col) {
+            int session = trimClear == null ? -1 : sessionIndex(tune(table));
+            return session >= 0 && trimClear.unread(session, row, col);
+        }
+
+        @Override
+        public double leftTrim(int table, int row, int col) {
+            int session = trimsCounted() && loopHeldOff() ? sessionIndex(tune(table)) : -1;
+            // A clear that waits for a moment only, and Stop, change nothing here ([tag:ve_after_stop]).
+            if (session < 0 || clearsTrims() && trimClear != null && !trimClear.stuck()
+                    && writer.session.writable(session)) {
+                return 0;
+            }
+            // [tag:ve_trim_other_load] On another load no read tells the cell's trim, only its own readings.
+            double trim = trimsOnOtherLoad() ? tune(table).floorAppliedTrim(row, col) : lastTrim(table, row, col);
+            // Within the band the cylinder still reads on target with it.
+            return trim <= VeLeanRescue.MAX_APPLIED_TRIM
+                && 1 / (1 + trim) - 1 > tune(table).doneWithin(row, 1, limits) ? trim : 0;
+        }
+
+        @Override
+        public boolean leftTrimComesBack(int table, int row, int col) {
+            int session = sessionIndex(tune(table));
+            return trimsOnOtherLoad() || session >= 0 && (writer.session.ecuRelearns(session, row, col)
+                || writer.session.relearnsAfterStop(session, row, col));
         }
 
         @Override

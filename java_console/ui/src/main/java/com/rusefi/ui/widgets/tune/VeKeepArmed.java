@@ -95,7 +95,7 @@ final class VeKeepArmed {
         /** Fresh live data shows the engine running. */
         boolean engineRunning();
 
-        /** No trim move, trim check or trim clear is using the link now. */
+        /** No trim move, trim check or trim clear ({@link VeTrimClear#holdsLink}) is using the link now. */
         default boolean linkFree() {
             return true;
         }

@@ -985,16 +985,16 @@ remote-support session sends none, and its texts promise nothing (`keepsArmed` i
 tuning, and its Details line says what the setting does after every change (`VeLiveWindow.CORRECTIONS_PAUSED`). Every
 other session with the setting on keeps the suspend armed, as every rusEFI INI has `veTable` on the settings page, so
 the text of **What Start does** and the status line have no other sentence for the setting. With the detector on the averaged idle
-hold stays off. A kept session clears no old trims (`VeTrimClear.Facts.on` is false there): its closed loop corrects
-only while the suspend has lapsed, and then the ECU learns trims again, so a clear planned from a read could take fuel
-out of a trim that grew meanwhile. The text of **What Start does** for a kept session leaves the clear's sentence out, and Details
-says that old trims are not cleared during the session. The clear's own line in Details gives the true reason when it
-never runs: after the setting off and the reasons that hold for good (missing channels, no trims added, firmware
-without trims, VE override, a remote session), a tune with closed loop off says so (`VeLiveWindow.CLEAR_OFF_NO_CLOSED_LOOP`,
-whatever the detector: the clear needs the ECU's closed loop correcting on every frame it looks at, which the ECU never
-reports with closed loop off; an INI that does not report the setting does not give this line), and a tune with closed loop on whose sessions keep the suspend armed (`keepsArmed`, also
-before Start) says that the setting keeps closed loop off from Start to Stop (`VeLiveWindow.CLEAR_OFF_KEPT`). Where
-the line says the clear is off in one of these ways, Details lists no cuts it would wait for.
+hold stays off. In a kept session the trim clear never begins on the short-term trim (`VeTrimClear.Facts.on` is false
+there): closed loop corrects only while the suspend has lapsed, and then the ECU learns trims again, so a clear planned
+from a read could take fuel out of a trim that grew meanwhile. It begins on the wideband instead
+([tag:ve_trim_clear_loop_off], below), and the text of **What Start does** says so (`VeLiveWindow.CLEARS_TRIMS_LOOP_OFF`,
+with `TRIMS_KEPT_CLEARED` for what can stay lean). The clear's own line in Details says "Off" with the reason where one
+holds for good (the setting off, missing channels, no trims added, firmware without trims, VE override, a remote
+session) or until the next Start, "Waiting" where one passes, and else what clears a trim: the wideband with closed
+loop off in the tune (`CLEAR_ON_NO_CLOSED_LOOP`; an INI that does not report the setting does not give this line) or in
+a tune whose sessions keep the suspend armed (`CLEAR_ON_KEPT`, `keepsArmed`, also before Start), the short-term trim
+otherwise. Where it is off for good, Details lists no cuts it would wait for.
 
 The texts name only what the tune has on (`VeLiveWindow.Suspended`): accel enrichment where the ECU suspends the
 tune's mode (`aeSuspended`), closed loop where `fuelClosedLoopCorrectionEnabled` is on, trim learning where
@@ -1020,7 +1020,7 @@ that an ECU restart ended. After a Restore whose upload changed bytes of the rea
 
 The ECU learns no trims while the suspend holds, so a session that keeps it counts the ECU as one that does not learn
 ([tag:ve_keep_armed_learns_no_trims], `VeKeepArmed.learnsTrims`): the trim reads and the session's learns flag take
-the not-learning path, and the trim clear stays off. Where the tune itself lets the ECU learn
+the not-learning path, and the trim clear goes by the wideband ([tag:ve_trim_clear_loop_off]). Where the tune itself lets the ECU learn
 (`VeKeepArmed.learnsAfterStop`, set on `VeLiveSession.learnsAfterStop`), the trims come back after Stop, but slowly:
 the firmware's defaults (`default_fuel.cpp`) give the short-term trim at most 5 % with a 30 s time constant and the
 long-term trim 300 s at cruise, 3000 s at idle, 30 s at power and 1500 s on overrun, and only while the engine runs in
@@ -1046,7 +1046,9 @@ that takes fuel out, and where the ECU cannot give the trim back, as in a kept s
 base fuel stays up to that step short; `VeKeepArmedTrimsTest` measures a hold on a cell 8 % rich with trims of -8 %
 179 of 180 s more than 4 % lean in a kept session (0.7 s with the detector off, 43 s with the detector on and no
 keep-armed), and in a ride every second the engine spends at such a cell (36 to 38 s). `VeLiveDyno` gives trims back
-within seconds, far faster than the firmware, so its recovery after Stop says nothing about the real one. With closed
+within seconds, far faster than the firmware, so its recovery after Stop says nothing about the real one. These
+numbers are without the trim clear; with it such a cell reads lean, its trims are cleared and its VE follows
+(`VeMinusTrimHighLoadTest`), so only what reads less than 2 % lean stays until after Stop. With closed
 loop off in the tune the written VE is the same as for a session that is told what the tune lets the ECU learn.
 
 **LTFT storage (firmware).** The reset command (`cmd_ltft_reset`) clears both banks' trims in RAM only. LTFT is
@@ -1467,7 +1469,7 @@ save stays pending. Details keeps each clear until the next Start, also over a k
 what the newest trim read shows of its cells, so a key cycle that brought the old trims back shows), the cuts it
 waits for in plain words, the closed-loop state and the largest negative trims of the newest read. With the setting
 on, the trims paragraph of **What Start does** says the trims are counted and ends with the clear's sentence
-(`VeLiveWindow.TRIMS_STAY_CLEARED`, `CLEARS_TRIMS`), so it never also says that nothing is moved.
+(`VeLiveWindow.TRIMS_STAY_CLEARED`, `CLEARS_TRIMS` or `CLEARS_TRIMS_LOOP_OFF`), so it never also says that nothing is moved.
 `VeLeanRescueDynoTest` runs it on `VeLiveDyno` with a key cycle that loads the trims the ECU's flash holds;
 `VeLeanRescuePaneTest.aRicherUploadNeverWaitsBehindTheClearOnTheLink` proves on one shared serial link
 (`VeApplySequenceTest.FakeEcu.Link`) that an upload adding fuel reaches the ECU at most one request piece later than
@@ -1476,6 +1478,57 @@ the save does not go over that link but over the command queue (`CommandQueue.wr
 short text command when it gets to it, without asking again whether an upload waits: at most that one command can go
 out ahead of an upload that just became due. The fakes take a cell write as the bytes and offset sent, decoded as the
 console reads the trims (`FakeEcu.landed`), so the tests' "only 0 into a negative cell" checks what is sent.
+
+[tag:ve_trim_clear_loop_off] **The clear with closed loop held off.** While the suspend is kept, or with closed loop off
+in the tune, no short-term trim shows an old trim up and the ECU takes none back, so a cylinder whose VE is right runs
+lean by its whole negative trim, at any load. `VeLeanRescue.triggersLoopOff` then goes by the wideband: for the last 1 s
+on every frame the engine runs, `stftCorrectionState` is 1 (off in the tune) or 2 (suspended) and the applied trim is at
+most -2 %; over the last 2 s no cut, RPM and load known, no gap, the mean of lambda over target at least 1.02
+(`MIN_LEAN_RATIO`) and that mean times (1 + mean applied trim) at most 1.30, so that a cell under a trim of -25 % counts
+and free air does not. The other states (3 RPM, 4 crank delay, 5 coolant) do not count, as they can end at any moment.
+`VeLeanRescue.clearsLoopOffAt` is the one place that says at which loads it works: all. Block, order, cool-down and the
+rule that VE writes go first are the same as above. A neighbour in the block whose own negative trim was right reads rich
+by that trim until its VE has followed: about 3 s after the engine gets there, and only where live tuning may write. A
+locked neighbour stays rich, and so does one the engine did not visit before Stop; **What Start does** says both.
+
+In Manual write mode no such clear starts, and one that runs ends (`Facts.onLoopOff`): the status says that tuning is
+paused, and nothing goes to the ECU then. The other pauses of live tuning do not stop it, as the suspend is kept armed
+through them on purpose.
+
+A 0 must never replace a trim that has grown to a positive one, so such a clear counts on the ECU having learned nothing
+since before its read. The firmware does not learn while the short-term trim is not enabled (`learn()` in
+`long_term_fuel_trim.cpp`), and a short-term trim comes back after a suspend at its old value, so a small negative trim
+can pass 0 within 0.1 s of the suspend's end: a newest frame that still says "suspended" is not enough. The clear
+therefore has an end time, fixed before the read goes out (`Facts.learnsNothingUntil`): 20 s after the newest rear-table
+write the ECU took (`VeKeepArmed.tookAt`), less a margin of 2 s, or none where closed loop is off in the ECU's RAM. A
+frame with closed loop correcting, any other or unknown state, or a gap of more than 1.5 s ends it too
+(`VeLeanRescue.loopOffBreaks`), and each cell write is decided again on the link's thread: the end time, those frames, a
+newest frame at most 1.5 s old with the engine running, and the setting in the console's copy of the ECU's RAM
+(`learnsNothingOnLink`), which only that thread changes. The next decision then reads afresh. Within those bounds the
+read's age does not matter. The 1.5 s (`VeTrimClear.MAX_FRAME_GAP`) is the age up to which live data counts as fresh
+everywhere (`LiveChannelFeed.STALE_MILLIS`): live data waits while the trims are read, so a shorter limit would end every
+clear on a slow link before its first write. The end time does not depend on it. Keep-armed writes go on during such a clear (`VeTrimClear.holdsLink`), or a slow one would
+let the suspend run out. `VeTrimClearLoopOffTest` lets the suspend lapse between read and write and during the writes and
+stops the frames; `VeMinusTrimHighLoadTest` has what the engine and the tab do, with right, lean and rich cells.
+
+Where a negative trim stays because no clear can run, a red lean card says no more fuel is coming, with
+"the ECU's learned trim takes 15 % out here" as the reason (`VeAutotunePane.leanByLeftTrim`), and "adding fuel" only
+where a richer write that ends the lean reading is due, a clear can begin, or the trim does not explain the reading: it
+is named only while the mean of the last 1 s of lambda over target (`VeLiveGuard.meanLeanness`) times (1 + trim) is under
+1.04. A cell that was right and turns lean by its VE gets its richer write only once its average has followed, and one
+frame alone would make the words flicker. The target box of a cell that is Done then says "Trim -15 % holds it -
+Move trims", or "- move on" where the ECU gives the trim back by itself or under a VE override
+(`VeTableCells.Source.leftTrim`), live and after Stop; the counts and the To do view still take the cell as done. With
+closed loop correcting, or where the cylinder reads within "Leave alone within" with the trim, the box stays "Done -
+move on". A session that changed no VE but cleared trims ends with "Old ECU
+trims were cleared." in place of "Nothing was changed.".
+
+A clear whose cells went out but were never read back (the read-back failed, or Stop came during the writes) claims
+nothing until the trims are read again, by whatever read comes first (`VeTrimClear.unread`): the stopped line says "Old
+ECU trims may have been cleared: they were not read back.", Details says "not read back" with no "Now:" for that
+clear and "not read since the last clear." for the largest negative trims, and the box and the hover show no trim for its
+cells. A running session asks for
+that read by itself. A clear that was read back and found refused keeps "Nothing was changed.".
 
 **Effective target.** [tag:ve_effective_target] Because F counts the IAT and CLT coefficients as intended fuel, live
 tuning aims at lambda = target / (IAT x CLT): the tune's temperature enrichment stays on top of the VE, so with 4 %

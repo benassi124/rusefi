@@ -207,12 +207,13 @@ class VeKeepArmedDynoTest {
     }
 
     /**
-     * With closed loop and trim learning on in the simulated tune, the ECU learns nothing during a kept session: the
-     * trims stay as they were, the rich-only trim clear never begins (closed loop does not correct), the trim reads go
-     * on and nothing waits for good. Without the detector the same old trim is cleared.
+     * With closed loop and trim learning on in the simulated tune, the ECU learns nothing by itself during a kept
+     * session: an old trim it did not take back before Start is cleared by the wideband ([tag:ve_trim_clear_loop_off]),
+     * every other trim stays as it was, the trim reads and keep-armed writes go on and nothing waits for good. Without
+     * the detector the same old trim is cleared too.
      */
     @Test
-    void trimFeaturesWaitWithoutHangingWhileTheEcuLearnsNothing() throws IniParsingException {
+    void onlyAnOldTrimIsClearedWhileTheEcuLearnsNothing() throws IniParsingException {
         for (boolean detector : new boolean[]{true, false}) {
             for (boolean learning : new boolean[]{true, false}) {
                 VeLiveDyno dyno = new VeLiveDyno(31, RIGHT, 0.3, true);
@@ -238,12 +239,38 @@ class VeKeepArmedDynoTest {
                 assertTrue(dyno.trimReads - reads >= 60, "trim reads go on: " + (dyno.trimReads - reads) + ", " + what);
                 if (detector) {
                     assertEquals(0, dyno.lapses, what);
-                    assertTrue(dyno.clear.records().isEmpty(), what);
-                    assertTrue(java.util.Arrays.deepEquals(before, dyno.ramTrims()), "the trims stay: " + what);
+                    onlyTheOldTrimIsCleared(dyno, before, learning, what);
                 } else if (!learning) {
                     assertEquals(1, dyno.clear.records().size(), what);
                 }
             }
+        }
+    }
+
+    /**
+     * @param before the trims once the suspend began
+     * @param learned whether the ECU learned until Start: it then took the old trim back itself, and none is left
+     */
+    private static void onlyTheOldTrimIsCleared(VeLiveDyno dyno, double[][][] before, boolean learned, String what) {
+        assertEquals(learned ? 0 : 1, dyno.clear.records().size(), what);
+        int zeros = 0;
+        double[][][] after = dyno.ramTrims();
+        for (int c = 0; c < before.length; c++) {
+            for (int row = 0; row < before[c].length; row++) {
+                for (int col = 0; col < before[c][row].length; col++) {
+                    if (c == 0 && !learned && before[c][row][col] < 0 && after[c][row][col] == 0) {
+                        zeros++;
+                    } else {
+                        assertEquals(before[c][row][col], after[c][row][col], "the trim stays: " + what);
+                    }
+                }
+            }
+        }
+        if (!learned) {
+            VeTrimClear.Record clear = dyno.clear.records().get(0);
+            assertTrue(clear.loopOff() && clear.ended == null, what);
+            assertEquals(clear.cleared, zeros, what);
+            assertTrue(zeros > 0, what);
         }
     }
 

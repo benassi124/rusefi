@@ -24,11 +24,18 @@ class VeTrimNamedLivePaneTest {
 
     /** Both cylinders at a cell that needs 8 % more fuel, until it is done. */
     private static void done(VeTrimRide ride) {
+        done(ride, VeCockpit.DONE, VeCockpit.DONE);
+    }
+
+    /** {@link #done(VeTrimRide)}, and what the box of each cylinder's cell says of it. */
+    private static void done(VeTrimRide ride, String rear, String front) {
         ride.start();
         ride.hold(1, 1, 20);
         ride.upToDate();
-        assertEquals(VeCockpit.DONE, status(ride, REAR));
-        assertEquals(VeCockpit.DONE, status(ride, FRONT));
+        assertEquals(VeCellNeed.Look.DONE, ride.look(REAR, 1, 1));
+        assertEquals(VeCellNeed.Look.DONE, ride.look(FRONT, 1, 1));
+        assertEquals(rear, status(ride, REAR));
+        assertEquals(front, status(ride, FRONT));
     }
 
     private static String status(VeTrimRide ride, int table) {
@@ -49,7 +56,11 @@ class VeTrimNamedLivePaneTest {
         assertEquals(!trim.isEmpty(), hover.contains("ECU trim"), at + hover);
     }
 
-    /** The card reads the wideband; the done cell under it says what is on top of its VE, live and after Stop alike. */
+    /**
+     * The card reads the wideband; the done cell under it says what is on top of its VE, live and after Stop alike. Where
+     * a minus trim stays that keeps the cylinder lean, the box says so in place of "Done"
+     * ([tag:ve_trim_clear_loop_off]).
+     */
     @Test
     void aDoneCellNamesTheTrimTheWidebandReadsOnTop() throws Exception, IniParsingException {
         double[] trims = {8, -8, 0};
@@ -59,8 +70,10 @@ class VeTrimNamedLivePaneTest {
             for (int i = 0; i < trims.length; i++) {
                 int n = i;
                 String at = trims[n] + " %, " + Arrays.toString(with) + ": ";
+                String box = trims[n] >= 0 ? VeCockpit.DONE
+                    : with.length == 0 ? "Trim -8 % holds it - Move trims" : "Trim -8 % holds it - move on";
                 VeTrimRide.on(trims[n], 2, ride -> {
-                    done(ride);
+                    done(ride, box, box);
                     assertEquals(cards[n], ride.rig.pane.statusStrip.textForUnitTest(REAR), at);
                     int reads = ride.rig.ecu.reads;
                     ride.hold(1, 1, 12);
@@ -73,11 +86,25 @@ class VeTrimNamedLivePaneTest {
                     }
                     ride.stop();
                     for (int table = 0; table < 2; table++) {
+                        assertEquals(box, status(ride, table), at + "after Stop");
                         assertNamed(ride, table, named[n], at + "after Stop ");
                     }
                 }, with);
             }
         }
+    }
+
+    /** Where the cylinder reads within "Leave alone within" with its trim, the card is on target and the box says done. */
+    @Test
+    void aTrimWithinTheBandLeavesTheCellDone() throws Exception, IniParsingException {
+        VeTrimRide.on(-3, 5, ride -> {
+            done(ride);
+            assertEquals("on target, learning", ride.rig.pane.statusStrip.textForUnitTest(REAR));
+            assertTrue(line(ride, REAR).endsWith(TRIM + "-3 %"), line(ride, REAR));
+            ride.stop();
+            assertEquals(VeCockpit.DONE, status(ride, REAR));
+        });
+        VeTrimRide.on(-6, 5, ride -> done(ride, "Trim -6 % holds it - Move trims", "Trim -6 % holds it - Move trims"));
     }
 
     /** A trim that is not on top of the VE, or that no read can match to the cell, is not named. */
@@ -117,7 +144,7 @@ class VeTrimNamedLivePaneTest {
     void eachCylinderNamesItsOwnTrim() throws Exception, IniParsingException {
         VeTrimRide.on(0, 2, ride -> {
             ride.rig.ecu.trims = new double[][][]{VeAutotuneTestModel.trims(0.08), VeAutotuneTestModel.trims(-0.04)};
-            done(ride);
+            done(ride, VeCockpit.DONE, "Trim -4 % holds it - Move trims");
             assertNamed(ride, REAR, "+8", "rear ");
             assertNamed(ride, FRONT, "-4", "front ");
             ride.rig.pane.tableView.cylinders[2].doClick();
@@ -131,8 +158,9 @@ class VeTrimNamedLivePaneTest {
             for (VeCellTarget.Target box : ride.rig.pane.cockpit.target.targets()) {
                 boxes.add(box.status + ": " + box.detail);
             }
-            assertEquals(Arrays.asList("Both done - move on: " + DONE + TRIM + "+8 %",
-                "Both done - move on: " + DONE + TRIM + "-4 %"), boxes);
+            // The front cylinder reads lean there by its trim, so there is no "Both done".
+            assertEquals(Arrays.asList("Rear done, Front not done: " + DONE + TRIM + "+8 %",
+                "Trim -4 % holds it - Move trims: " + DONE + TRIM + "-4 %"), boxes);
         });
     }
 

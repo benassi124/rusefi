@@ -121,6 +121,17 @@ final class VeLiveWindow {
         + "in those cells. Where a trim adds fuel, those cells run rich by that trim until the ECU has taken it back. "
         + "Above the short-term trim limit (5 % by default) that takes longer: at idle, with the default trim settings, "
         + "up to an hour.";
+    /**
+     * [tag:ve_trim_clear_loop_off] {@link #TRIMS_KEPT} while the session clears old trims under a lean cylinder
+     * ({@link #CLEARS_TRIMS_LOOP_OFF} follows it): what stays lean until after Stop is less than the clear asks for.
+     */
+    static final String TRIMS_KEPT_CLEARED = "Where a trim already takes fuel out, live tuning takes out "
+        + VeTrimFloor.MORE_TEXT + ". Where the cylinder then reads lean, its old trims are cleared as follows. The ECU "
+        + "itself changes no trim during the session, so a cell can stay up to "
+        + VeLimits.number(Math.round((VeLeanRescue.MIN_LEAN_RATIO - 1) * 100)) + " % lean until its closed loop and trims "
+        + "have caught up after Stop. Where a trim adds fuel, those cells run rich by that trim until the ECU has taken "
+        + "it back. Above the short-term trim limit (5 % by default) that takes longer: at idle, with the default trim "
+        + "settings, up to an hour.";
     /** What to do about trims learned on the road, before any session on this connection. */
     static final String TRIMS_ROAD = "If these trims were learned on the road and not on this dyno: stop the engine "
         + "and use " + VeAutotunePane.MOVE_TRIMS_BUTTON + " before you press Start.";
@@ -279,19 +290,20 @@ final class VeLiveWindow {
         }
     }
 
+    /** [tag:ve_trim_clear_loop_off] What the trim clear waits for while closed loop is held off, for Details. */
+    private static final String CLEAR_WHEN_LEAN = "an old negative trim is cleared when the cylinder reads "
+        + VeLimits.number(Math.round((VeLeanRescue.MIN_LEAN_RATIO - 1) * 100)) + " % lean or more for "
+        + VeLimits.number(VeLeanRescue.LOOK_BACK_SECONDS) + " s where the ECU's long-term trim is "
+        + VeLimits.number(VeLeanRescue.MAX_APPLIED_TRIM * 100) + " % or less, with no cut.";
+    /** [tag:ve_trim_clear_loop_off] Details, the trim clear's line where closed loop is off in the tune. */
+    static final String CLEAR_ON_NO_CLOSED_LOOP = "On while live tuning writes: closed loop is off in the tune, so "
+        + CLEAR_WHEN_LEAN;
     /**
-     * [tag:ve_keep_armed_learns_no_trims] Details, the trim clear's line where closed loop is off in the tune: the clear
-     * needs the ECU's closed loop correcting, whatever the tuning detector does.
+     * [tag:ve_trim_clear_loop_off] Details, the trim clear's line in a tune with closed loop on where a session keeps
+     * the suspend armed, which holds closed loop off from Start to Stop.
      */
-    static final String CLEAR_OFF_NO_CLOSED_LOOP = "Off: closed loop is off in the tune. The clear needs closed loop, "
-        + "so no old trim is cleared.";
-    /**
-     * [tag:ve_keep_armed_learns_no_trims] Details, the trim clear's line in a tune with closed loop on where a session
-     * keeps the suspend armed: the clear needs closed loop, which the kept suspend holds off from Start to Stop. The
-     * clear runs only while live tuning writes, so it never runs.
-     */
-    static final String CLEAR_OFF_KEPT = "Off: \"Suspend corrections after VE edits\" is on, so the ECU's closed loop "
-        + "stays off from Start to Stop. The clear needs closed loop, so no old trim is cleared.";
+    static final String CLEAR_ON_KEPT = "On while live tuning writes: \"Suspend corrections after VE edits\" keeps the "
+        + "ECU's closed loop off then, so " + CLEAR_WHEN_LEAN;
 
     /**
      * [tag:ve_keep_armed_learns_no_trims] After the kept suspend ends the firmware's short-term trim takes up the value
@@ -313,16 +325,17 @@ final class VeLiveWindow {
     /**
      * [tag:ve_keep_armed] What the tune's "Suspend corrections after VE edits" does while live tuning keeps it armed,
      * for What Start does and Details.
-     * @param clearsTrims old trims that starve a cylinder would be cleared ([tag:ve_lean_rescue])
+     * @param clearsTrims the session clears old trims under a lean cylinder ([tag:ve_trim_clear_loop_off]): the ECU still
+     *                    changes none by itself
      */
     static String keptOff(Suspended off, boolean clearsTrims) {
         if (off.none()) {
             return NOTHING_KEPT_OFF;
         }
         return "From Start until about 20 seconds after Stop, the ECU keeps " + off.list() + " off (\"Suspend "
-            + "corrections after VE edits\" is on)" + (off.learning ? ", so its learned trims stay as they are" : "")
-            + (off.closedLoop && clearsTrims ? (off.learning ? " and" : ", so") + " old trims are not cleared during "
-            + "the session" : "") + "." + (off.one() ? KEEPS_SENDING_ONE : KEEPS_SENDING)
+            + "corrections after VE edits\" is on)" + (!off.learning ? "" : clearsTrims
+            ? ", so the ECU changes no learned trim by itself" : ", so its learned trims stay as they are") + "."
+            + (off.one() ? KEEPS_SENDING_ONE : KEEPS_SENDING)
             + (off.ae ? GENTLE_THROTTLE : "") + (off.closedLoop ? STFT_AFTER_STOP : "");
     }
 
@@ -377,6 +390,19 @@ final class VeLiveWindow {
         + "fuel out, live tuning sets the old trims there to 0 and asks the ECU to save them: this only ever adds fuel.";
 
     /**
+     * [tag:ve_trim_clear_loop_off] The same where closed loop is held off, by the suspend a session keeps or by the
+     * tune: there the wideband shows the old trim up, not the short-term trim.
+     */
+    static final String CLEARS_TRIMS_LOOP_OFF = "Where a cylinder reads lean while an old trim takes fuel out, live "
+        + "tuning sets the old trims there to 0 and asks the ECU to save them: this only ever adds fuel. Cells beside it "
+        + "can then run rich until live tuning has been there; a locked cell stays so.";
+
+    /** [tag:ve_trim_clear_loop_off] The text of What Start does in a tune whose closed loop is off. */
+    static String withLoopOff(String text) {
+        return text.replace(CLEARS_TRIMS, CLEARS_TRIMS_LOOP_OFF);
+    }
+
+    /**
      * @param clearsTrims old trims that starve a cylinder are cleared during the session ([tag:ve_lean_rescue])
      */
     static String text(VeLimits limits, String highLoadFrom, Trims trims, boolean sessionRan, boolean finishes,
@@ -411,12 +437,13 @@ final class VeLiveWindow {
                        boolean trimsLearn, boolean closedLoopOn, boolean clearsTrims, @Nullable Suspended kept,
                        boolean learnsAfterStop, TrimLoad load, String enrichment) {
         boolean keptArmed = kept != null;
-        // [tag:ve_keep_armed] A kept session clears no old trims: the clear needs closed loop, which stays off.
-        boolean clears = clearsTrims && !keptArmed;
+        boolean clears = clearsTrims;
+        // [tag:ve_trim_clear_loop_off] A kept session clears old trims by the wideband: closed loop stays off.
+        String clearing = keptArmed ? CLEARS_TRIMS_LOOP_OFF : CLEARS_TRIMS;
         boolean other = load != TrimLoad.VE;
         String follow = other ? TRIMS_FOLLOW_OTHER_LOAD : TRIMS_FOLLOW;
-        String stuck = learnsAfterStop ? TRIMS_KEPT : clears ? TRIMS_STUCK_CLEARED : other ? TRIMS_STUCK_OTHER_LOAD
-            : TRIMS_STUCK;
+        String stuck = learnsAfterStop && clears ? TRIMS_KEPT_CLEARED : learnsAfterStop ? TRIMS_KEPT
+            : clears ? TRIMS_STUCK_CLEARED : other ? TRIMS_STUCK_OTHER_LOAD : TRIMS_STUCK;
         List<String> parts = new ArrayList<>();
         parts.add(WRITES_SECOND_APART);
         // What happens to the ECU's trims comes second, so that it shows without scrolling also at 150 %.
@@ -431,11 +458,11 @@ final class VeLiveWindow {
         } else if (trims == Trims.LEARNED) {
             String road = sessionRan ? TRIMS_LEAVE : other ? TRIMS_ROAD_OTHER_LOAD : TRIMS_ROAD;
             parts.add(clears
-                ? TRIMS_STAY_CLEARED + " " + (trimsLearn ? follow : stuck) + " " + CLEARS_TRIMS + " " + road
+                ? TRIMS_STAY_CLEARED + " " + (trimsLearn ? follow : stuck) + " " + clearing + " " + road
                 : TRIMS_STAY + " " + (trimsLearn ? follow : stuck) + " " + road);
         } else if (trims == Trims.UNREAD) {
             parts.add(clears
-                ? TRIMS_UNREAD_CLEARED + " " + (trimsLearn ? follow : stuck) + " " + CLEARS_TRIMS
+                ? TRIMS_UNREAD_CLEARED + " " + (trimsLearn ? follow : stuck) + " " + clearing
                 : (other ? TRIMS_UNREAD_OTHER_LOAD : TRIMS_UNREAD) + " " + (trimsLearn ? follow : stuck));
         }
         // The clear's sentence stands once, in the paragraph about the trims where there is one.
@@ -465,7 +492,7 @@ final class VeLiveWindow {
         }
         parts.add(LEAN_KEEPS_FUEL);
         if (clears && !clearsSaid) {
-            parts.add(CLEARS_TRIMS);
+            parts.add(clearing);
         }
         // [tag:ve_keep_armed] What the tune's "Suspend corrections after VE edits" turns off from Start until after
         // Stop; the setting is the tuner's. With the setting on, every session keeps the suspend armed: a rusEFI tune

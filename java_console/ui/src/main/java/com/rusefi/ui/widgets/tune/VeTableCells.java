@@ -122,6 +122,23 @@ final class VeTableCells {
         }
 
         /**
+         * [tag:ve_trim_clear_loop_off] In a live session and after its Stop, where closed loop is held off: the learned
+         * trim, as a fraction, that takes fuel out of the cell and that no trim clear takes away, so a cell whose VE is
+         * right reads lean by it; 0 for none.
+         */
+        default double leftTrim(int table, int row, int col) {
+            return 0;
+        }
+
+        /**
+         * The ECU gives the trim of {@link #leftTrim} back by itself, now or after Stop, or Move trims cannot help
+         * ([tag:ve_trim_other_load]).
+         */
+        default boolean leftTrimComesBack(int table, int row, int col) {
+            return false;
+        }
+
+        /**
          * [tag:ve_locked_fit] The ECU adds trims that it keeps by another load than the VE's ([tag:ve_trim_other_load]):
          * no read of them tells what a cell of this table gets.
          */

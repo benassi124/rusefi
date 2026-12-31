@@ -769,7 +769,8 @@ final class VeCockpit extends JPanel {
     static final String HELD = "Held";
     /**
      * A leaner write the ECU's trim holds back where the ECU gives the trim back by itself ([tag:ve_trim_floor]):
-     * riding on elsewhere is all there is to do. Filled with the trim as {@link VeTableCells#amount} gives it.
+     * riding on elsewhere is all there is to do. Also a cell whose VE is right and which reads lean by a trim that no
+     * trim clear can take away ([tag:ve_trim_clear_loop_off]). Filled with the trim as {@link VeTableCells#amount} gives it.
      */
     static final String HELD_BY_TRIM = "Trim %s %% holds it - move on";
     /**
@@ -818,7 +819,10 @@ final class VeCockpit extends JPanel {
         }
         switch (cell.status) {
             case WITHIN_DEADBAND:
-                return new CellStatus(DONE, VeStatus.Level.WORKING);
+                double left = source.leftTrim(table, row, col);
+                // [tag:ve_trim_clear_loop_off] Its VE is right, but the cylinder reads lean by a trim that stays.
+                return left < 0 ? new CellStatus(heldByTrim(left, source.leftTrimComesBack(table, row, col)),
+                    VeStatus.Level.ACTION) : new CellStatus(DONE, VeStatus.Level.WORKING);
             case LOW_DATA:
                 return new CellStatus(COLLECTING, VeStatus.Level.WAITING);
             case SESSION_LIMIT:
@@ -849,9 +853,13 @@ final class VeCockpit extends JPanel {
     static String heldByTrim(VeCellProposal cell) {
         // [tag:ve_keep_armed_learns_no_trims] A trim the ECU gives back after Stop needs no Move trims either.
         // [tag:ve_trim_other_load] Nor one on another load than the VE: Move trims refuses a VE override.
-        return String.format(Locale.ROOT, cell.trimLearns || cell.trimBackAfterStop || cell.trimOnOtherLoad
-                ? HELD_BY_TRIM : HELD_BY_TRIM_STUCK,
-            "-" + VeTableCells.amount(-cell.holdingTrim * 100));
+        return heldByTrim(cell.holdingTrim, cell.trimLearns || cell.trimBackAfterStop || cell.trimOnOtherLoad);
+    }
+
+    /** @param comesBack the ECU gives the trim back by itself, or Move trims cannot help */
+    private static String heldByTrim(double trim, boolean comesBack) {
+        return String.format(Locale.ROOT, comesBack ? HELD_BY_TRIM : HELD_BY_TRIM_STUCK,
+            "-" + VeTableCells.amount(-trim * 100));
     }
 
     /**
