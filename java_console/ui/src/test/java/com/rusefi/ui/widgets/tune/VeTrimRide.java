@@ -41,6 +41,19 @@ final class VeTrimRide {
     private final double[] correction = new double[2];
     /** What both widebands read against what the engine burns: leaner above 1. */
     double reads = 1;
+    /** How far the ECU's closed loop goes either way ({@link With#CLOSED_LOOP}). */
+    double correctionLimit = 0.05;
+    /** Per table, row and column, the VE the cell needs over {@link #right}: 1 unless a test says otherwise. */
+    final double[][][] needs = new double[2][ROWS][COLS];
+    /** What the ECU's flash holds, once {@link #keepsFlash} was called: the tune last burned and the trims last saved. */
+    ConfigurationImage flash;
+    double[][][] flashTrims;
+    int burns;
+    /**
+     * The ECU writes its trims to flash when it takes the save command; else it says so and does not, as with USB
+     * holding the SD card they are kept on.
+     */
+    boolean storesTrims = true;
     private int steps;
 
     interface Body {
@@ -108,6 +121,51 @@ final class VeTrimRide {
         }
         rig.pane.resetConfirm = (parent, text) -> true;
         rig.ecu.running = true;
+        for (double[][] table : needs) {
+            for (double[] row : table) {
+                Arrays.fill(row, 1);
+            }
+        }
+    }
+
+    /** From now on a Burn and a save of the trims reach the ECU's flash, for {@link #keyCycle}. */
+    void keepsFlash() {
+        flash = rig.ecu.ram.clone();
+        flashTrims = VeApplySequenceTest.FakeEcu.copy(rig.ecu.trims);
+        rig.ecu.burner = burned -> {
+            burns++;
+            rig.ecu.log.add("burn");
+            flash = burned;
+            rig.context.publishTuneBurn(burned.clone());
+        };
+        rig.ecu.savesTrims = () -> {
+            if (storesTrims) {
+                flashTrims = VeApplySequenceTest.FakeEcu.copy(rig.ecu.trims);
+            }
+        };
+    }
+
+    /** The ignition goes off and on: the ECU runs the tune and the trims its flash holds, on a new connection. */
+    void keyCycle() {
+        rig.disconnect();
+        rig.pane.refresh();
+        rig.ecu.link = null;
+        rig.ecu.connection = new Object();
+        rig.ecu.ram = flash.clone();
+        rig.ecu.working = flash.clone();
+        rig.ecu.trims = VeApplySequenceTest.FakeEcu.copy(flashTrims);
+        Arrays.fill(correction, 0);
+        rig.link();
+        rig.context.fireConfigImageChanged(rig.ecu.working);
+        rig.pane.refresh();
+        engineStops();
+    }
+
+    /** Lambda over target the cylinder runs at in this cell with what the ECU's RAM holds, without closed loop. */
+    double lambda(int table, int row, int col) {
+        boolean applied = (rig.ecu.ram.getContent()[139] & 4) != 0;
+        return needs[table][row][col] * right(table, row, col)
+            / (ve(table, row, col) * (1 + (applied ? rig.ecu.trims[table][row][col] : 0)));
     }
 
     private static double startingVe(int table) {
@@ -146,11 +204,11 @@ final class VeTrimRide {
         double[] trim = new double[2];
         for (int table = 0; table < 2; table++) {
             trim[table] = applied ? rig.ecu.trims[table][row][col] : 0;
-            lambda[table] = reads * right(table, row, col)
+            lambda[table] = reads * needs[table][row][col] * right(table, row, col)
                 / (ve(table, row, col) * (1 + trim[table]) * (1 + correction[table]));
             if (closedLoop && Math.abs(lambda[table] - 1) > 0.005) {
-                correction[table] = Math.max(-0.05,
-                    Math.min(0.05, correction[table] + Math.signum(lambda[table] - 1) * 0.1 * dt / 5));
+                correction[table] = Math.max(-correctionLimit,
+                    Math.min(correctionLimit, correction[table] + Math.signum(lambda[table] - 1) * 0.1 * dt / 5));
             }
         }
         Map<String, Double> frame = frame(true, VeAutotuneTestModel.RPM_BINS[col], VeAutotuneTestModel.LOAD_BINS_KPA[row],
