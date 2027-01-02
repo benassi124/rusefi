@@ -121,6 +121,8 @@ final class VeAutotune {
     /** Why this table can never be learned with this tune, or null. */
     final String blocked;
     private final VeRejectReason blockedReason;
+    /** What a units stop says ({@link #unitsMismatch}); every cell asks for it, so it is put together once. */
+    private final String unitsProblem;
     private final double min;
     private final double max;
     /** The clean points of each cell; flagged readings count only as weight set aside. */
@@ -230,6 +232,12 @@ final class VeAutotune {
     private final double[][] fuelRatio;
     /** Per cell, from when on the ECU ran the cell's current VE; points before that around it are not learned. */
     private final double[][] changedAt;
+    /** [tag:ve_trim_load] Cells that learned from a point the ECU ran while it loaded its stored trims. */
+    private final boolean[][] learnedLoading;
+    /** [tag:ve_trim_load] Points before this ran without the ECU's stored trims. */
+    private double trimsLoadedAt = Double.NEGATIVE_INFINITY;
+    /** The point being learned ran while the ECU loaded its stored trims. */
+    private boolean pointLoading;
     /** Cells whose data a write or a hand edit cleared since this tune was read ({@link #dataCleared}); Apply too. */
     private final boolean[][] dataCleared;
     /**
@@ -286,6 +294,7 @@ final class VeAutotune {
         cellAppliedTrim = new double[ve.y.length][ve.x.length];
         fuelRatio = new double[ve.y.length][ve.x.length];
         changedAt = new double[ve.y.length][ve.x.length];
+        learnedLoading = new boolean[ve.y.length][ve.x.length];
         dataCleared = new boolean[ve.y.length][ve.x.length];
         fitBeforeEdit = new double[ve.y.length][ve.x.length];
         for (double[] row : fitBeforeEdit) {
@@ -309,8 +318,9 @@ final class VeAutotune {
         inputs = new VeMapChannels(ini, map, ve.field.getName());
         canWideband = canWideband(ini, image, inputs.bank);
         String channelProblem = channelProblem(ve.title, inputs);
-        blocked = channelProblem != null ? channelProblem : bankProblem(ini, image, map, inputs.bank);
+        blocked = channelProblem != null ? channelProblem : bankProblem(ve.title, ini, image, map, inputs.bank);
         blockedReason = channelProblem != null ? VeRejectReason.CHANNELS_UNMATCHED : VeRejectReason.BANK_MISMATCH;
+        unitsProblem = unitsProblem(ve.title);
         Long cylinderBank = cylinderBank(ini, image, map);
         trimBank = cylinderBank != null ? (int) (long) cylinderBank : inputs.bank;
     }
@@ -517,8 +527,10 @@ final class VeAutotune {
     /**
      * With one VE table per cylinder (map N is cylinder N), the cylinder must be on the bank whose
      * wideband and trims this map reads, or the correction belongs to the other cylinder.
+     * [tag:ve_not_learned_note] The text asks for the wideband before the setting and for a stopped engine.
      */
-    private static String bankProblem(IniFileModel ini, ConfigurationImage image, VeAnalyzeMap map, int bank) {
+    private static String bankProblem(String title, IniFileModel ini, ConfigurationImage image, VeAnalyzeMap map,
+                                      int bank) {
         List<String> tables = new ArrayList<>();
         for (VeAnalyzeMap each : ini.getVeAnalyzeMaps()) {
             if (!tables.contains(each.getTableName())) {
@@ -530,9 +542,21 @@ final class VeAutotune {
             return null;
         }
         int cylinder = tables.indexOf(map.getTableName()) + 1;
-        return String.format(Locale.ROOT, "Cylinder %d is on fuel bank %d, but this table follows the bank %d "
-            + "wideband and trims. Set Cylinder Banks so cylinder %d uses bank %d to learn this table.",
-            cylinder, selected, bank, cylinder, bank);
+        return String.format(Locale.ROOT, "%1$s is not learned: cylinder %2$d is on fuel bank %3$d, but the table "
+            + "follows wideband %4$d. To fix it: stop live tuning and the engine, make sure wideband %4$d is in "
+            + "cylinder %2$d's exhaust, set cylinder %2$d to bank %4$d in Tuning (Fuel, \"Cylinder bank selection\"), "
+            + "press " + TuningToolbarWidget.BURN + ". Old bank %4$d trims can then act on this cylinder, so load it "
+            + "gently at first and watch its AFR. If you have no wideband %4$d, leave it: the cylinder cannot be "
+            + "learned.", title, cylinder, selected, bank);
+    }
+
+    /** [tag:ve_not_learned_note] First what lifts the stop by itself: nothing in the tune has to be wrong. */
+    private static String unitsProblem(String title) {
+        return title + " is not learned: the load was outside the table for at least half of the run, so load reading "
+            + "and table may use different units. Hold a load inside the table for a few seconds while live tuning or "
+            + VeAutotunePane.PREVIEW + " runs, and it learns again. If it does not: stop live tuning and the engine, "
+            + "then check \"Override VE table load axis\" on the VE table page in Tuning. If that is right, press "
+            + VeAutotunePane.RESET + ".";
     }
 
     /**
@@ -606,6 +630,7 @@ final class VeAutotune {
         reason = evaluate(at, shown, inputs.rawLambda == null ? Double.NaN : raw, engine, lambda, collect, seconds);
         pointEnrichment = fuelEnrichment(at);
         pointAppliedTrim = appliedTrim(at);
+        pointLoading = value(at, VeLtftTrims.LOAD_PENDING) >= 0.5;
         if (collect) {
             follow(ve.xValue(at), ve.yValue(at), time);
         }
@@ -935,10 +960,16 @@ final class VeAutotune {
         return averageHold && averageAnchor.holds(now) && !anchor.holds(now);
     }
 
-    /** The point ran before a cell around it got its current VE, so it describes fuel the ECU no longer delivers. */
+    /**
+     * The point ran before a cell around it got its current VE, or before the ECU had its stored trims
+     * ({@link #trimsLoaded}), so it describes fuel the ECU no longer delivers.
+     */
     private boolean stale(double x, double y, double time) {
         if (!Double.isFinite(x) || !Double.isFinite(y)) {
             return false;
+        }
+        if (trimsLoadedAt > Double.NEGATIVE_INFINITY && !(time >= trimsLoadedAt)) {
+            return true;
         }
         TableRebin.Bin row = TableRebin.bin(y, ve.y);
         TableRebin.Bin column = TableRebin.bin(x, ve.x);
@@ -999,6 +1030,7 @@ final class VeAutotune {
                     stats.add(row.index + dy, column.index + dx, part, factor, corner, seconds, square, flagged);
                     leanStats.add(row.index + dy, column.index + dx, part, factor, corner, seconds, square);
                     if (corner > VeCellStatistics.MIN_CORNER) {
+                        learnedLoading[row.index + dy][column.index + dx] |= pointLoading;
                         // [tag:ve_trim_other_load] Math.min keeps NaN: an unreported trim makes the record unknown.
                         cellAppliedTrim[row.index + dy][column.index + dx] = Math.min(
                             cellAppliedTrim[row.index + dy][column.index + dx], pointAppliedTrim);
@@ -1015,6 +1047,8 @@ final class VeAutotune {
                         // [tag:ve_reversion_adds_fuel] As a clean point, for adding fuel only.
                         leanStats.add(row.index + dy, column.index + dx, part, factor, corner, seconds, square);
                         learnedFlagged += corner;
+                        learnedLoading[row.index + dy][column.index + dx] |= pointLoading
+                            && corner > VeCellStatistics.MIN_CORNER;
                         if (corner > VeCellStatistics.MIN_CORNER && !Double.isNaN(time)) {
                             leanLastData[row.index + dy][column.index + dx] = time;
                         }
@@ -1203,13 +1237,7 @@ final class VeAutotune {
             for (int col = 0; col < ve.x.length; col++) {
                 if (clear[row][col]) {
                     cleared++;
-                    dataCleared[row][col] |= stats.summary(row, col).time > 0;
-                    stats.clear(row, col);
-                    leanStats.clear(row, col);
-                    lastData[row][col] = Double.NaN;
-                    leanLastData[row][col] = Double.NaN;
-                    fuelRatio[row][col] = Double.NaN;
-                    cellAppliedTrim[row][col] = Double.POSITIVE_INFINITY;
+                    clearData(row, col);
                 }
             }
         }
@@ -1217,6 +1245,34 @@ final class VeAutotune {
             updates++;
         }
         return cleared;
+    }
+
+    private void clearData(int row, int col) {
+        dataCleared[row][col] |= stats.summary(row, col).time > 0;
+        stats.clear(row, col);
+        leanStats.clear(row, col);
+        lastData[row][col] = Double.NaN;
+        leanLastData[row][col] = Double.NaN;
+        fuelRatio[row][col] = Double.NaN;
+        cellAppliedTrim[row][col] = Double.POSITIVE_INFINITY;
+    }
+
+    /**
+     * [tag:ve_trim_load] The ECU has its stored trims now, or gave up on them. Exactly the cells that learned from a
+     * point it ran without them lose their data, and no such point still to come is learned.
+     * @param since the time of the first frame that says so
+     */
+    void trimsLoaded(double since) {
+        trimsLoadedAt = since;
+        for (int row = 0; row < ve.y.length; row++) {
+            for (int col = 0; col < ve.x.length; col++) {
+                if (learnedLoading[row][col]) {
+                    learnedLoading[row][col] = false;
+                    clearData(row, col);
+                    updates++;
+                }
+            }
+        }
     }
 
     /**
@@ -1586,13 +1642,22 @@ final class VeAutotune {
         return value == null ? Double.NaN : value;
     }
 
-    /** Why this table is not learning at all, or null while it can learn. */
+    /** [tag:ve_not_learned_note] Why this table is not learning at all and what to do, or null while it can learn. */
+    @Nullable
     String stopMessage() {
         if (blocked != null) {
             return blocked;
         }
-        return unitsMismatch ? "Load reading and table use different units, so " + ve.title
-            + " is not learned. Check the load axis settings of this table." : null;
+        return unitsMismatch ? unitsProblem : null;
+    }
+
+    /** The short reason behind {@link #stopMessage}, or null while the table can learn. */
+    @Nullable
+    VeRejectReason stopReason() {
+        if (blocked != null) {
+            return blockedReason;
+        }
+        return unitsMismatch ? VeRejectReason.UNITS_MISMATCH : null;
     }
 
     /** The ECU's learned trim of a cell as a fraction, 0 when none is counted. */

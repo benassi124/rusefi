@@ -953,6 +953,8 @@ final class VeLiveDyno {
         /** Uploads that never arrive. */
         boolean lose;
         boolean manual;
+        /** [tag:ve_ecu_restart] A restart was proven on this connection. */
+        boolean oldTune;
         boolean editsAllowed = true;
         /**
          * [tag:ve_keep_armed_rear_bytes] Tuning's edit leaves the rear table's bytes as they were, as a change of a rear
@@ -1137,6 +1139,11 @@ final class VeLiveDyno {
         @Override
         public Object connection() {
             return connection;
+        }
+
+        @Override
+        public boolean oldTune() {
+            return oldTune;
         }
 
         @Override

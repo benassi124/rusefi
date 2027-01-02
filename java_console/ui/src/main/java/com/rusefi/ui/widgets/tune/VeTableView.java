@@ -40,7 +40,7 @@ final class VeTableView extends JPanel {
 
     private final Node settings;
     private final Runnable save;
-    private final LongSupplier clock;
+    private LongSupplier clock;
     @Nullable
     private VeTableCells cells;
     final List<VeCellGrid> grids = new ArrayList<>();
@@ -161,6 +161,7 @@ final class VeTableView extends JPanel {
         ButtonGroup cylinderGroup = new ButtonGroup();
         for (int i = 0; i < cylinders.length; i++) {
             String value = i == 2 ? BOTH : Integer.toString(i);
+            leaveKeyboard(cylinders[i]);
             cylinderGroup.add(cylinders[i]);
             cylinders[i].addActionListener(e -> choose(value));
         }
@@ -171,6 +172,7 @@ final class VeTableView extends JPanel {
             JToggleButton button = segment(option.label);
             viewGroup.add(button);
             button.addActionListener(e -> setView(option));
+            leaveKeyboard(button);
             views.put(option, button);
             viewButtons.add(button);
         }
@@ -185,6 +187,7 @@ final class VeTableView extends JPanel {
         lockButton.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE_CLASS, "veAction");
         // [tag:ve_arrangement_choice] As wide as its text: "Unlock" in the look's least width would count as wider.
         lockButton.putClientProperty(com.formdev.flatlaf.FlatClientProperties.MINIMUM_WIDTH, 0);
+        leaveKeyboard(lockButton);
         lock.setEnabled(false);
         unlock.setEnabled(false);
         setTip(changedLegend, CHANGED_TIP);
@@ -231,6 +234,15 @@ final class VeTableView extends JPanel {
     }
 
     /**
+     * [tag:ve_arrow_keys] A click on this button leaves the keyboard in a table that has it, so the arrows go on there.
+     * From anywhere else it takes the keyboard: a limit being typed in a field counts then, and Enter presses no Stop.
+     */
+    private void leaveKeyboard(AbstractButton button) {
+        // The pointer comes and the press begins before the look asks whether the button may have the keyboard.
+        button.getModel().addChangeListener(e -> button.setRequestFocusEnabled(withKeyboard() == null));
+    }
+
+    /**
      * A segment of the shared control whose text stays readable while it is not chosen; only a segment that cannot be
      * chosen keeps the faint text, so the two look different.
      */
@@ -242,7 +254,31 @@ final class VeTableView extends JPanel {
         // The shared control paints every unchosen segment faint whenever it sets its look.
         button.addPropertyChangeListener("foreground", e -> readable(button));
         readable(button);
+        // [tag:ve_arrow_keys] The look's own arrows only light the next segment: the switch would name a view or a
+        // cylinder that does not show.
+        for (String key : new String[]{"LEFT", "UP", "RIGHT", "DOWN"}) {
+            int by = "LEFT".equals(key) || "UP".equals(key) ? -1 : 1;
+            button.getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(key), key);
+            button.getActionMap().put(key, new AbstractAction() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    step(button, by);
+                }
+            });
+        }
         return button;
+    }
+
+    /** Chooses the segment beside this one, as a click does, and gives it the keyboard; nothing at the end. */
+    private static void step(JToggleButton from, int by) {
+        Container row = from.getParent();
+        int place = row.getComponentZOrder(from) + by;
+        if (place < 0 || place >= row.getComponentCount() || !row.getComponent(place).isEnabled()) {
+            return;
+        }
+        JToggleButton next = (JToggleButton) row.getComponent(place);
+        next.requestFocusInWindow();
+        next.doClick(0);
     }
 
     private static void readable(JToggleButton button) {
@@ -343,6 +379,11 @@ final class VeTableView extends JPanel {
         return view;
     }
 
+    /** In milliseconds, for the tables there are too. */
+    void setClockForTests(LongSupplier clock) {
+        this.clock = clock;
+    }
+
     @Nullable
     VeTableCells cells() {
         return cells;
@@ -367,7 +408,8 @@ final class VeTableView extends JPanel {
         alone = 0;
         joint = null;
         jointShows = false;
-        cells = source == null || source.count() == 0 ? null : new VeTableCells(source, clock);
+        cells = source == null || source.count() == 0 ? null : new VeTableCells(source,
+            () -> clock.getAsLong());
         if (cells != null) {
             for (int t = 0; t < source.count(); t++) {
                 VeAutotune tune = source.tune(t);
@@ -449,6 +491,26 @@ final class VeTableView extends JPanel {
     /** Another ECU's tune: no lock carries over. */
     void forgetLocks() {
         locks.clear();
+    }
+
+    /** [tag:ve_trim_debt_ecu] {@link #forgetLocks} where the tables on the screen stay for the other ECU. */
+    void unlockShown() {
+        if (cells == null) {
+            return;
+        }
+        for (VeCellGrid grid : grids) {
+            VeAutotune tune = cells.source().tune(grid.index);
+            for (int row = 0; row < tune.ve.y.length; row++) {
+                for (int col = 0; col < tune.ve.x.length; col++) {
+                    if (tune.isLocked(row, col)) {
+                        tune.setLocked(row, col, false);
+                    }
+                }
+            }
+        }
+        cells.invalidate();
+        refresh();
+        updateLock();
     }
 
     /** The running point of every table, from the newest frame; an empty frame clears it. */
@@ -1198,7 +1260,8 @@ final class VeTableView extends JPanel {
     private void lock(boolean on) {
         VeCellGrid grid = active;
         // [tag:ve_joint_table] Not on the joint table, also where a key asks for it: which cylinder is meant?
-        if (grid == null || cells == null || jointShows) {
+        // [tag:ve_arrow_keys] Nor on a table that is not on the screen: nobody sees what is selected there.
+        if (grid == null || cells == null || jointShows || !grid.isVisible()) {
             return;
         }
         VeAutotune tune = cells.source().tune(grid.index);
@@ -1280,11 +1343,11 @@ final class VeTableView extends JPanel {
     java.util.function.IntConsumer marksCleared = cells -> {
     };
 
-    /** Lock is offered while a selected cell is unlocked, Unlock while one is locked. */
+    /** Lock is offered while a selected cell on the screen is unlocked, Unlock while one is locked. */
     private void updateLock() {
         boolean anyUnlocked = false;
         boolean anyLocked = false;
-        if (active != null && cells != null && !jointShows) {
+        if (active != null && cells != null && !jointShows && active.isVisible()) {
             VeAutotune tune = cells.source().tune(active.index);
             for (int[] cell : active.selectedCells()) {
                 if (tune.isLocked(cell[0], cell[1])) {
@@ -1493,6 +1556,7 @@ final class VeTableView extends JPanel {
         if (grids.size() > 1) {
             cylinders[both ? 2 : shown].setSelected(true);
         }
+        VeCellGrid typing = withKeyboard();
         boolean moved = show(joint, both && one);
         for (VeCellGrid grid : grids) {
             grid.showTitle(both);
@@ -1505,13 +1569,37 @@ final class VeTableView extends JPanel {
                     // It is kept up to date only while it shows.
                     joint.recolour();
                 }
-                updateLock();
                 showCaption();
             }
+            // Lock cells acts on a table that shows only.
+            updateLock();
             updateLegend();
+            if (typing != null && !typing.isVisible()) {
+                // [tag:ve_arrow_keys] Else another control gets the keyboard, and the next arrow is for that one.
+                VeCellGrid next = jointShows ? joint : shownGrids().get(0);
+                next.takeCellOf(typing);
+                keyboardTo.accept(next);
+            }
         }
         return shown;
     }
+
+    /** The table that shows and has the keyboard. */
+    @Nullable
+    private VeCellGrid withKeyboard() {
+        if (joint != null && joint.isVisible() && joint.table.isFocusOwner()) {
+            return joint;
+        }
+        for (VeCellGrid grid : grids) {
+            if (grid.isVisible() && grid.table.isFocusOwner()) {
+                return grid;
+            }
+        }
+        return null;
+    }
+
+    /** Gives a table the keyboard; tests, which have no screen, only note which. */
+    java.util.function.Consumer<VeCellGrid> keyboardTo = grid -> grid.table.requestFocusInWindow();
 
     /** @return whether that changed it */
     private static boolean show(@Nullable VeCellGrid grid, boolean visible) {

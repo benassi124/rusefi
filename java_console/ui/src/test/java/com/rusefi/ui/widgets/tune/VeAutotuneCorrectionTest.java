@@ -98,6 +98,7 @@ class VeAutotuneCorrectionTest {
         assertEquals(1, front.inputs.egoBank);
         assertEquals("Front VE Table is not learned: it reads the bank 2 wideband but another bank's closed-loop "
             + "correction. Update the ECU firmware to learn this table.", front.stopMessage());
+        assertEquals(VeRejectReason.CHANNELS_UNMATCHED, front.stopReason());
         assertFalse(front.sample(frame(METRIC, 2000, 50, 1.1, 1.1), true));
         assertEquals(VeRejectReason.CHANNELS_UNMATCHED, front.reason);
     }
@@ -108,6 +109,7 @@ class VeAutotuneCorrectionTest {
         assertNull(afr.inputs.rawLambda);
         assertEquals("Rear VE Table is not learned: its wideband reading cannot be matched to a fuel bank, so "
             + "long-term trims cannot be counted. Update the ECU firmware to learn this table.", afr.stopMessage());
+        assertEquals(VeRejectReason.CHANNELS_UNMATCHED, afr.stopReason());
         assertFalse(afr.sample(frame(METRIC, 2000, 50, 1.1, 1.1), true));
         assertEquals(VeRejectReason.CHANNELS_UNMATCHED, afr.reason);
     }
@@ -198,7 +200,7 @@ class VeAutotuneCorrectionTest {
         assertTrue(rear.unitsMismatch);
         assertFalse(rear.ready());
         assertNotNull(rear.stopMessage());
-        assertTrue(rear.stopMessage().startsWith("Load reading and table use different units"));
+        assertTrue(rear.stopMessage().startsWith("Rear VE Table is not learned: the load was outside the table "));
         // Stopped for good: valid frames are not learned and nothing is proposed.
         assertFalse(rear.sample(frame(METRIC, 2000, 50, 1.1, 1.1), true));
         assertEquals(VeRejectReason.UNITS_MISMATCH, rear.reason);
@@ -238,7 +240,7 @@ class VeAutotuneCorrectionTest {
         }
         assertFalse(rear.sample(decel, true));
         assertEquals(VeRejectReason.UNITS_MISMATCH, rear.reason);
-        assertTrue(rear.stopMessage().startsWith("Load reading and table use different units"));
+        assertTrue(rear.stopMessage().startsWith("Rear VE Table is not learned: the load was outside the table "));
         // The ECU's VE then matches the lookup for 1 s: the units are right after all, and the table learns again.
         Map<String, Double> cruise = withEcuVe(rear, frame(METRIC, 2500, 60, 1.02, 1.02));
         for (int i = 0; i < 9; i++) {
@@ -392,9 +394,14 @@ class VeAutotuneCorrectionTest {
         VeAutotune rear = tune(ini, image, REAR);
         VeAutotune front = tune(ini, image, FRONT);
         assertNull(rear.blocked);
-        assertEquals("Cylinder 2 is on fuel bank 1, but this table follows the bank 2 wideband and trims. "
-            + "Set Cylinder Banks so cylinder 2 uses bank 2 to learn this table.", front.blocked);
+        assertEquals("Front VE Table is not learned: cylinder 2 is on fuel bank 1, but the table follows wideband 2. "
+            + "To fix it: stop live tuning and the engine, make sure wideband 2 is in cylinder 2's exhaust, set "
+            + "cylinder 2 to bank 2 in Tuning (Fuel, \"Cylinder bank selection\"), press Burn to ECU. Old bank 2 trims "
+            + "can then act on this cylinder, so load it gently at first and watch its AFR. If you have no wideband 2, "
+            + "leave it: the cylinder cannot be learned.", front.blocked);
         assertEquals(front.blocked, front.stopMessage());
+        assertNull(rear.stopReason());
+        assertEquals(VeRejectReason.BANK_MISMATCH, front.stopReason());
         assertFalse(front.sample(frame(METRIC, 2000, 50, 1.1, 1.1), true));
         assertEquals(VeRejectReason.BANK_MISMATCH, front.reason);
         assertTrue(rear.sample(frame(METRIC, 2000, 50, 1.1, 1.1), true));
@@ -409,8 +416,9 @@ class VeAutotuneCorrectionTest {
             VeAutotunePane pane = pane(ini, image);
             assertEquals(2, pane.tableView.tableCount());
             pane.showFrame(frame(METRIC, 2000, 50, 1.1, 1.1));
-            assertTrue(pane.readingsForUnitTest(FRONT).startsWith("Cylinder 2 is on fuel bank 1"));
-            assertFalse(pane.readingsForUnitTest(REAR).startsWith("Cylinder"));
+            assertTrue(pane.readingsForUnitTest(FRONT).startsWith(
+                "Front VE Table is not learned: cylinder 2 is on fuel bank 1"));
+            assertFalse(pane.readingsForUnitTest(REAR).contains("not learned"));
         });
     }
 

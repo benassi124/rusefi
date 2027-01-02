@@ -59,11 +59,11 @@ class VeKeepArmedLinkTest {
      * answered after {@link #answerAfter} with {@link #answer}, or as {@link #script} says while it has entries; a page
      * read after {@link #readAfter} with its bytes.
      */
-    private static final class EcuStream extends AbstractIoStream {
+    static final class EcuStream extends AbstractIoStream {
         private DataListener listener;
         private final IncomingDataBuffer buffer = createDataBuffer();
         /** One thread delivers the answers one after the other, each at its time: in the order they were asked for. */
-        private final java.util.concurrent.ExecutorService replies = Executors.newSingleThreadExecutor();
+        final java.util.concurrent.ExecutorService replies = Executors.newSingleThreadExecutor();
         final List<byte[]> requests = Collections.synchronizedList(new ArrayList<>());
         /** When each request went on the wire, in {@link System#nanoTime()}. */
         final List<Long> requestAt = Collections.synchronizedList(new ArrayList<>());
@@ -425,7 +425,7 @@ class VeKeepArmedLinkTest {
         CompletableFuture<VeKeepArmed.Answer> answer = new CompletableFuture<>();
         live.keepArmed(keep.offset, cell(), () -> true, answer::complete);
         byte[] own = realWriteBehind().get(30, TimeUnit.SECONDS);
-        assertEquals(VeKeepArmed.Answer.UNANSWERED, answer.get(30, TimeUnit.SECONDS), "not taken");
+        assertNull(answer.get(30, TimeUnit.SECONDS), "the link is gone: its answer counts as none");
         assertFalse(own != null && own.length == 1 && (own[0] & 0xFF) == Integration.TS_RESPONSE_OK,
             "the real write took the keep-armed write's OK for its own: " + java.util.Arrays.toString(own));
         assertTrue(stream.isClosed(), "the link is closed and reconnects");
@@ -447,7 +447,7 @@ class VeKeepArmedLinkTest {
         CompletableFuture<Long> next = new CompletableFuture<>();
         context.getLinkManager().submit(() -> next.complete(System.nanoTime()));
         long free = next.get(30, TimeUnit.SECONDS);
-        assertEquals(VeKeepArmed.Answer.UNANSWERED, answer.get(30, TimeUnit.SECONDS), "not taken");
+        assertNull(answer.get(30, TimeUnit.SECONDS), "the link is gone: its answer counts as none");
         assertTrue(stream.closedAt != 0, "the stream closed");
         double after = (free - stream.closedAt) / 1e9;
         // 0.75 s is wide room for a busy machine and still far from the 1.5 s the read would wait out.
@@ -515,13 +515,13 @@ class VeKeepArmedLinkTest {
         assertEquals(VeKeepArmed.Answer.TAKEN, answer.get(30, TimeUnit.SECONDS), "the OK behind the stale answer");
     }
 
-    /** [tag:ve_keep_armed_in_step] A stream closed before the read goes out: no read is sent, the try is not taken. */
+    /** [tag:ve_keep_armed_in_step] A stream closed before the read goes out: no read is sent, and no answer counts. */
     @Test
     void aClosedStreamGetsNoRead() throws Exception, IniParsingException {
         connect();
         stream.answerAfter = -1;
         stream.closeOnWrite = true;
-        assertEquals(VeKeepArmed.Answer.UNANSWERED, keepArmed(cell(), () -> true));
+        assertNull(keepArmed(cell(), () -> true), "the link is gone: its answer counts as none");
         assertTrue(stream.isClosed());
         assertEquals(0, stream.count(Integration.TS_READ_COMMAND), "no read on a closed stream");
     }
@@ -586,16 +586,16 @@ class VeKeepArmedLinkTest {
     }
 
     /**
-     * [tag:ve_keep_armed_in_step] The write's OK comes once the ECU has the read, and then the stream closes while the
-     * read waits for its own answer: the OK stands, the try counts as taken.
+     * [tag:ve_same_run] The write's OK comes once the ECU has the read, and then the stream closes while the read waits
+     * for its own answer: the link the write went out on is gone, so its answer is ignored.
      */
     @Test
-    void aLateOkStandsWhenTheStreamClosesWhileTheReadWaits() throws Exception, IniParsingException {
+    void aLateOkIsNotCountedWhenTheStreamClosesWhileTheReadWaits() throws Exception, IniParsingException {
         connect();
         stream.script.add(new long[]{HELD, Integration.TS_RESPONSE_OK});
         stream.readAfter = -1;
         stream.closeOnRead = true;
-        assertEquals(VeKeepArmed.Answer.TAKEN, keepArmed(cell(), () -> true), "the ECU did say it took it");
+        assertNull(keepArmed(cell(), () -> true), "the link is gone: its answer counts as none");
         assertTrue(stream.isClosed(), "the stream closed");
     }
 

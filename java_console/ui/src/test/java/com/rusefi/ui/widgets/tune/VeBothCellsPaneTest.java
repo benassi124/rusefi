@@ -333,7 +333,7 @@ class VeBothCellsPaneTest {
                 assertFalse(rig.pane.writer.session.writable(FRONT));
                 assertBox(MOVE_ON, VeStatus.Level.WORKING, "", box(rig));
                 assertEquals("Front: cylinder is on another fuel bank", box(rig).detail);
-                assertEquals("not learned: this table cannot be learned now", rig.pane.cylinderLine(FRONT).text);
+                assertEquals("not learned: cylinder is on another fuel bank", rig.pane.cylinderLine(FRONT).text);
                 // Its own reason also stands where its wideband is not ready.
                 rig.frames(frontNotReady(at(1.0, 1.12)), 1);
                 assertEquals(VeRejectReason.WIDEBAND_NOT_READY, rig.pane.engine.liveWideband[FRONT]);

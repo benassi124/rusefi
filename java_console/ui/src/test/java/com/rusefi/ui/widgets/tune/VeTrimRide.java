@@ -75,7 +75,9 @@ final class VeTrimRide {
         /** [tag:ve_trim_clear_loop_off] The INI and the frames have the channels that a clear of old trims needs. */
         RESCUE,
         /** The setting "Clear old ECU trims that starve a lean cylinder" is off. */
-        RESCUE_OFF
+        RESCUE_OFF,
+        /** [tag:ve_trim_debt_ecu] The ECU says who it is: "a". */
+        NAMED
     }
 
     /** A pane with this trim in every cell of the ECU and this "Leave alone within" band, both in percent. */
@@ -118,6 +120,10 @@ final class VeTrimRide {
         rig = new VeAutotuneLivePaneTest.Rig(ini, image,
             new double[][][]{VeAutotuneTestModel.trims(trim), VeAutotuneTestModel.trims(trim)}, settings);
         rig.pane.statusClock = () -> rig.time;
+        if (with.contains(With.NAMED)) {
+            rig.ecu.id = "a";
+            rig.pane.refresh();
+        }
         if (rescue) {
             rig.pane.wallClock = () -> Math.round(rig.time * 1000);
         }

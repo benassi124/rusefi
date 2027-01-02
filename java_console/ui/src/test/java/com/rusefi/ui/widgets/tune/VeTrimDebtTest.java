@@ -191,8 +191,10 @@ class VeTrimDebtTest {
         final VeApplySequenceTest.FakeEcu ecu;
         final VeTrimDebt debt;
         byte[][] ramVe = BURNED;
+        /** The resets and saves whose answer the test gives, whatever happened to the link meanwhile. */
         final List<Consumer<Boolean>> held = new ArrayList<>();
         boolean holdResets;
+        boolean holdSaveAnswers;
         VeTrimDebtCheck check;
 
         Rig(double[][][] trims) {
@@ -209,6 +211,16 @@ class VeTrimDebtTest {
                         Rig.this.held.add(result);
                     } else {
                         super.resetTrims(result);
+                    }
+                }
+
+                @Override
+                public void saveTrims(Consumer<Boolean> result) {
+                    if (holdSaveAnswers) {
+                        saves++;
+                        Rig.this.held.add(result);
+                    } else {
+                        super.saveTrims(result);
                     }
                 }
             };
@@ -424,6 +436,127 @@ class VeTrimDebtTest {
         assertEquals(VeTrimDebtCheck.Phase.FAILED, silent.check.phase());
         assertEquals("The ECU did not answer while its learned trims were checked. Check the connection; they are checked "
             + "again.", silent.check.message());
+    }
+
+    /** The check's read of the trims is out when this happens to the ECU or its link; then the read answers. */
+    private static Rig readAnsweredAfter(Consumer<VeApplySequenceTest.FakeEcu> change) {
+        Rig rig = new Rig(VeApplySequenceTest.FakeEcu.copy(OLD));
+        rig.ecu.holdStartRead = true;
+        rig.check.start(0);
+        rig.ecu.holdStartRead = false;
+        change.accept(rig.ecu);
+        rig.ecu.heldStartRead.accept(VeApplySequenceTest.FakeEcu.copy(OLD));
+        return rig;
+    }
+
+    /** [tag:ve_same_run] An answer of the link before is not judged on the ECU of now. */
+    @Test
+    void aReadAnsweredOnceAnotherLinkIsUp() {
+        Rig rig = readAnsweredAfter(ecu -> ecu.connection = new Object());
+        assertEquals(0, rig.ecu.resets);
+        assertEquals(VeTrimDebtCheck.Phase.FAILED, rig.check.phase());
+        assertEquals("The connection to the ECU was lost while its learned trims were checked. They are checked again "
+            + "once it is back.", rig.check.message());
+        assertFalse(rig.check.waitsForLoad());
+    }
+
+    /** [tag:ve_same_run] The trims read are of the power-up before: the ECU may have loaded others since. */
+    @Test
+    void aReadAnsweredOnceTheEcuRestarted() {
+        Rig rig = readAnsweredAfter(ecu -> ecu.restarts++);
+        assertEquals(0, rig.ecu.resets);
+        assertEquals(VeTrimDebtCheck.Phase.FAILED, rig.check.phase());
+        assertEquals("The ECU restarted while its learned trims were checked. They are checked again.",
+            rig.check.message());
+        assertFalse(rig.check.waitsForLoad());
+    }
+
+    /** [tag:ve_same_run] The clear is out when the ECU restarts. */
+    @Test
+    void aRestartWhileTheClearIsOut() {
+        for (VeLtftTrims.Load load : new VeLtftTrims.Load[]{VeLtftTrims.Load.LOADED, VeLtftTrims.Load.PENDING}) {
+            Rig rig = new Rig(VeApplySequenceTest.FakeEcu.copy(OLD));
+            rig.holdResets = true;
+            rig.check.start(0);
+            rig.ecu.restarts++;
+            rig.ecu.load = load;
+            rig.check.tick(1);
+            assertEquals(VeTrimDebtCheck.Phase.FAILED, rig.check.phase());
+            boolean loading = load == VeLtftTrims.Load.PENDING;
+            String text = loading
+                ? "The ECU is still loading its stored learned trims. They are checked once it has them."
+                : "The ECU restarted while its learned trims were checked. They are checked again.";
+            assertEquals(text, rig.check.message());
+            assertEquals(loading, rig.check.waitsForLoad());
+            rig.held.get(0).accept(true);
+            assertEquals(VeTrimDebtCheck.Phase.FAILED, rig.check.phase(), "a late answer is ignored");
+            assertEquals(text, rig.check.message());
+            // Once the load is through the check runs again, on the trims the ECU has now.
+            rig.ecu.load = VeLtftTrims.Load.LOADED;
+            rig.holdResets = false;
+            rig.check = new VeTrimDebtCheck(rig.debt, rig.ecu, image -> rig.ramVe);
+            rig.check.start(20);
+            assertEquals(VeTrimDebtCheck.Phase.DONE, rig.check.phase());
+            assertEquals(VeTrimDebt.Check.CLEAR, rig.check.result());
+        }
+    }
+
+    /**
+     * [tag:ve_same_run] Each step after the read: the clear, the read that confirms it or the save is out when the ECU
+     * is on another link, or restarted. Its good answer comes before any tick saw that: the check goes no step on.
+     */
+    @Test
+    void anAnswerOfTheRunBeforeTakesNoStepOn() {
+        VeTrimDebtCheck.Phase[] steps = {VeTrimDebtCheck.Phase.RESETTING, VeTrimDebtCheck.Phase.CONFIRMING,
+            VeTrimDebtCheck.Phase.SAVING};
+        for (VeTrimDebtCheck.Phase step : steps) {
+            for (boolean restart : new boolean[]{false, true}) {
+                String at = step + (restart ? ", restarted" : ", another link");
+                Rig rig = new Rig(VeApplySequenceTest.FakeEcu.copy(OLD));
+                rig.holdResets = true;
+                rig.holdSaveAnswers = true;
+                rig.check.start(0);
+                rig.ecu.holdStartRead = true;
+                double[][][] cleared = {trims(0), trims(0)};
+                if (step != VeTrimDebtCheck.Phase.RESETTING) {
+                    rig.held.get(0).accept(true);
+                }
+                if (step == VeTrimDebtCheck.Phase.SAVING) {
+                    rig.ecu.heldStartRead.accept(cleared);
+                }
+                assertEquals(step, rig.check.phase(), at);
+                int sent = rig.ecu.reads + rig.ecu.resets + rig.ecu.saves;
+                if (restart) {
+                    rig.ecu.restarts++;
+                } else {
+                    rig.ecu.connection = new Object();
+                }
+                if (step == VeTrimDebtCheck.Phase.CONFIRMING) {
+                    rig.ecu.heldStartRead.accept(cleared);
+                } else {
+                    rig.held.get(rig.held.size() - 1).accept(true);
+                }
+                assertEquals(sent, rig.ecu.reads + rig.ecu.resets + rig.ecu.saves, at);
+                assertEquals(VeTrimDebtCheck.Phase.FAILED, rig.check.phase(), at);
+                assertEquals(restart ? "The ECU restarted while its learned trims were checked. They are checked again."
+                    : "The connection to the ECU was lost while its learned trims were checked. They are checked again "
+                    + "once it is back.", rig.check.message(), at);
+                assertFalse(rig.debt.saved, at);
+            }
+        }
+    }
+
+    /** [tag:ve_same_run] What was cleared in the RAM went with the restart: a Burn has nothing to save. */
+    @Test
+    void aRestartAfterTheTrimsWereCleared() {
+        Rig rig = new Rig(VeApplySequenceTest.FakeEcu.copy(OLD));
+        rig.check.start(0);
+        assertTrue(rig.check.mayStillOwe());
+        VeTrimDebtCheck moved = VeTrimDebtCheck.moved(rig.debt, rig.ecu, image -> rig.ramVe);
+        assertTrue(moved.mayStillOwe());
+        rig.ecu.restarts++;
+        assertFalse(rig.check.mayStillOwe());
+        assertFalse(moved.mayStillOwe());
     }
 
     /** The in-between VE of a split move: the moved value where it is higher, the trim-free one where it is lower. */
@@ -843,6 +976,38 @@ class VeTrimDebtTest {
         rig.check.start(0);
         assertEquals(0, rig.ecu.resets);
         assertEquals(0, rig.ecu.saves);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] A restarted ECU may have got the last Burn: both VEs count as burned until the tune it came
+     * up with is read. Only the one in flash may have the old trims cleared and saved.
+     */
+    @Test
+    void theTuneAfterARestartTellsWhichBurnLanded() {
+        for (boolean landed : new boolean[]{false, true}) {
+            VeTrimDebt debt = new VeTrimDebt(VE0, T1, VE1, null);
+            List<String> before = new ArrayList<>(debt.burned());
+            debt.burned(VE1);
+            debt.saved = true;
+            debt.burnUnsure(before, false);
+            assertFalse(debt.saved);
+            assertTrue(debt.burnIsUnsure());
+            assertEquals(VeTrimDebt.Check.CLEAR, debt.check(VE1, T1));
+            debt.flashHolds(landed ? VE1 : VE0);
+            assertFalse(debt.burnIsUnsure());
+            assertEquals(landed ? VeTrimDebt.Check.CLEAR : VeTrimDebt.Check.UNKNOWN, debt.check(VE1, T1));
+
+            // The Burn in doubt took VE1 out of flash.
+            VeTrimDebt undone = new VeTrimDebt(VE0, T1, VE1, null);
+            undone.burned(VE1);
+            before = new ArrayList<>(undone.burned());
+            undone.burned(VE0);
+            undone.burnUnsure(before, true);
+            assertTrue(undone.saved);
+            assertEquals(VeTrimDebt.Check.CLEAR, undone.check(VE1, T1));
+            undone.flashHolds(landed ? VE0 : VE1);
+            assertEquals(landed ? VeTrimDebt.Check.UNKNOWN : VeTrimDebt.Check.CLEAR, undone.check(VE1, T1));
+        }
     }
 
     /**
@@ -1322,6 +1487,18 @@ class VeTrimDebtTest {
         assertEquals(VeTrimDebt.Check.CLEAR, debt.check(VE2, T1));
     }
 
+    /** [tag:ve_restore_after_move] The trims a VE holds: the move's own, then the ones of the move before. */
+    @Test
+    void whichTrimsAVeHolds() {
+        double[][][] newer = {learned(0.06), learned(-0.01)};
+        byte[][] twice = {{5, 2, 3}, {4, 9, 6}};
+        VeTrimDebt first = debt();
+        assertEquals(Collections.singletonList(OLD), first.heldBy(MOVED));
+        assertEquals(Collections.emptyList(), first.heldBy(TRIM_FREE));
+        VeTrimDebt second = VeTrimDebt.next(first, MOVED, newer, twice, null);
+        assertEquals(Arrays.asList(newer, OLD), second.heldBy(twice));
+    }
+
     /** A record made from one that carries all the earlier trims it may still loads. */
     @Test
     void earlierTrimsStayBoundedWhenRestoreMakesTheRecord() {
@@ -1341,5 +1518,107 @@ class VeTrimDebtTest {
         VeTrimDebt loaded = VeTrimDebt.load(node);
         assertNotNull(loaded);
         assertEquals(VeTrimDebt.Check.BELONG, loaded.check(VE0, T3), "trims this record did not know");
+    }
+
+    /** [tag:ve_trim_debt_ecu] The VE alone may show that an ECU made this move: a copied tune shows the same. */
+    @Test
+    void aVeThatOnlyTheMoveMadeSaysThatTheEcuRanIt() {
+        double[][][] clear = {trims(0), trims(0)};
+        double[][][] own = {learned(0.05), learned(0.05)};
+        byte[][] mixed = {{10, 12, 10}, {10, 10, 10}};
+        byte[][] near = {{11, 13, 10}, {9, 11, 10}};
+        VeTrimDebt debt = new VeTrimDebt(VE0, T1, VE1, new byte[][]{{11, 12, 10}, {10, 11, 10}});
+        debt.moving = true;
+        for (double[][][] trims : new double[][][][]{null, clear, own}) {
+            assertTrue(debt.ranOn(VE1, trims));
+            assertTrue(debt.ranOn(debt.bridgeVe, trims), "a move that stopped in between");
+            assertTrue(debt.ranOn(mixed, trims), "a write that landed in part");
+            assertFalse(debt.ranOn(near, trims), "live tuning takes any ECU there from the same start");
+            assertFalse(debt.ranOn(new byte[][]{{7, 7, 7}, {7, 7, 7}}, trims));
+            assertFalse(debt.ranOn(new byte[][]{{11, 12, 10}}, trims), "other VE tables");
+        }
+        debt.moving = false;
+        assertTrue(debt.ranOn(debt.bridgeVe, null));
+        assertFalse(debt.ranOn(mixed, clear), "a finished move left no part of a write");
+        debt.wrote(VE1, near);
+        assertTrue(debt.ranOn(near, null), "live tuning's own last VE");
+        byte[][] later = {{11, 14, 10}, {9, 11, 10}};
+        assertFalse(debt.ranOn(later, null));
+        debt.burned(later);
+        assertTrue(debt.ranOn(later, null), "burned by this tab");
+    }
+
+    /** [tag:ve_trim_debt_ecu] The VE from before says it only without its trims, and only while flash has no other. */
+    @Test
+    void theVeFromBeforeAMoveSaysItOnlyWithoutTrimsAndUnburned() {
+        double[][][] clear = {trims(0), trims(0)};
+        VeTrimDebt debt = new VeTrimDebt(VE0, T1, VE1, null);
+        assertTrue(debt.ranOn(VE0, clear));
+        assertFalse(debt.ranOn(VE0, null), "its trims are not known");
+        assertFalse(debt.ranOn(VE0, new double[][][]{learned(0.05), learned(0.05)}), "an ECU with trims of its own");
+        debt.moving = true;
+        assertTrue(debt.ranOn(VE0, clear));
+        debt.moving = false;
+        debt.burned(VE1);
+        assertFalse(debt.ranOn(VE0, clear), "a new ECU with the starting tune");
+    }
+
+    /** [tag:ve_trim_debt_ecu] A record makes room for another one only once its ECU has nothing left to do. */
+    @Test
+    void aRecordOwesNothingOnceItsVeIsBurnedAndItsTrimsAreSaved() {
+        VeTrimDebt debt = new VeTrimDebt(VE0, T1, VE1, null);
+        debt.moving = true;
+        assertFalse(debt.owesNothing());
+        debt.moving = false;
+        assertFalse(debt.owesNothing());
+        debt.saved = true;
+        assertFalse(debt.owesNothing(), "the next power-up brings the VE from before without its trims");
+        debt.burned(VE1);
+        assertTrue(debt.owesNothing());
+        debt.saved = false;
+        assertFalse(debt.owesNothing(), "the next power-up brings the trims back");
+        debt.saved = true;
+        debt.moving = true;
+        assertFalse(debt.owesNothing());
+    }
+
+    /** [tag:ve_ecu_restart] While a Burn is in doubt, the VE the ECU came up with says what flash holds. */
+    @Test
+    void theVeAfterARestartSaysWhetherTheMoveWasBurned() {
+        VeTrimDebt debt = new VeTrimDebt(VE0, T1, VE1, null);
+        assertTrue(debt.unburned(VE0));
+        assertTrue(debt.unburned(VE1), "in RAM only");
+        List<String> before = new ArrayList<>(debt.burned());
+        debt.burned(VE1);
+        assertFalse(debt.unburned(VE0));
+        debt.burnUnsure(before, false);
+        assertTrue(debt.unburned(VE0));
+        assertFalse(debt.unburned(VE1));
+    }
+
+    /** [tag:ve_trim_debt_ecu] The record is not the one in hand any more, on the same link and in the same run. */
+    @Test
+    void aCancelledCheckDoesNothingWithALateAnswer() {
+        Rig rig = new Rig(VeApplySequenceTest.FakeEcu.copy(OLD));
+        rig.ecu.holdStartRead = true;
+        rig.check.start(0);
+        assertTrue(rig.check.busy());
+        rig.check.cancel();
+        assertFalse(rig.check.busy());
+        rig.ecu.holdStartRead = false;
+        rig.ecu.heldStartRead.accept(VeApplySequenceTest.FakeEcu.copy(OLD));
+        assertEquals(0, rig.ecu.resets);
+        assertNull(rig.check.result());
+        assertFalse(rig.check.mayStillOwe());
+
+        Rig cleared = new Rig(VeApplySequenceTest.FakeEcu.copy(OLD));
+        cleared.holdResets = true;
+        cleared.check.start(0);
+        assertEquals(VeTrimDebtCheck.Phase.RESETTING, cleared.check.phase());
+        cleared.check.cancel();
+        cleared.held.get(0).accept(true);
+        assertEquals(0, cleared.ecu.saves);
+        assertFalse(cleared.debt.saved);
+        assertFalse(cleared.check.mayStillOwe());
     }
 }

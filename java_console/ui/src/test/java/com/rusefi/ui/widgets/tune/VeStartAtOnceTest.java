@@ -11,8 +11,11 @@ import javax.swing.JButton;
 import javax.swing.SwingUtilities;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static com.rusefi.ui.widgets.tune.VeAutotuneTestModel.frame;
 import static com.rusefi.ui.widgets.tune.VeAutotuneTestModel.ltftCorrecting;
@@ -101,7 +104,7 @@ class VeStartAtOnceTest {
             assertTrue(rig.pane.liveActive(), rig.notes.toString());
             assertFalse(rig.pane.writer.session.writable(REAR));
             assertTrue(rig.pane.writer.session.writable(FRONT));
-            assertEquals("not learned: this table cannot be learned now", rig.pane.cylinderLine(REAR).text);
+            assertEquals("not learned: load was outside the table", rig.pane.cylinderLine(REAR).text);
             rig.pane.tunesForUnitTest().get(REAR).unitsMismatch = false;
             assertEquals("not tuned in this session: Stop, then Start", rig.pane.cylinderLine(REAR).text);
             assertEquals("its table is not tuned in this session", rig.pane.writer.session.noMoreFuel(REAR, 1, 1));
@@ -240,19 +243,218 @@ class VeStartAtOnceTest {
                 assertEquals(edits, rig.ecu.edits);
                 assertEquals(1, rig.ecu.resets);
 
-                Map<String, Double> loading = card(VeAutotuneLivePaneTest.boot(), card);
-                loading.put(VeLtftTrims.LOAD_PENDING, 1.0);
-                rig.frames(loading, 0.3);
+                // Another connection, whose ECU still loads them: Start waits, and says the same once it gave up.
+                rig.ecu.connection = new Object();
+                rig.frames(loads(card, true), 0.3);
                 rig.pane.start.doClick();
                 assertFalse(rig.pane.liveActive());
-                assertEquals(VeAutotunePane.STILL_LOADING, rig.pane.liveState.getText());
+                assertEquals(VeAutotunePane.START_WAITS, rig.pane.liveState.getText());
+                looks(rig, card(VeAutotuneLivePaneTest.boot(), card), 1);
+                assertEquals(VeAutotunePane.MOVE_WAITS_FOR_RUN, rig.pane.liveState.getText());
                 assertTrue(rig.notes.isEmpty(), rig.notes.toString());
+                assertEquals(edits, rig.ecu.edits);
+                assertEquals(1, rig.ecu.resets);
 
                 runs(rig, card);
                 rig.pane.start.doClick();
                 assertNull(rig.confirmText);
                 assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase(), rig.notes.toString());
                 assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
+            });
+        }
+    }
+
+    /** The engine stands, and the ECU loads its stored trims, or has them. */
+    static Map<String, Double> loads(double card, boolean pending) {
+        Map<String, Double> frame = card(VeAutotuneLivePaneTest.boot(), card);
+        frame.put(VeLtftTrims.LOAD_PENDING, pending ? 1.0 : 0.0);
+        frame.put(VeLtftTrims.LOAD_ERROR, 0.0);
+        return frame;
+    }
+
+    /** [tag:ve_trim_load] Start with an owed move, pressed during the load, goes on once the trims are there. */
+    @Test
+    void startWithAnOwedMoveWaitsForTheLoadAndGoesOn() throws Exception, IniParsingException {
+        for (String then : new String[]{"loaded", "another connection", "another action", "the engine runs"}) {
+            onTrims(0.04, -0.02, rig -> {
+                unfinishedMove(rig, 1);
+                rig.ecu.connection = new Object();
+                rig.frames(loads(1, true), 0.3);
+                int edits = rig.ecu.edits;
+                rig.pane.start.doClick();
+                rig.frames(loads(1, true), 4);
+                assertFalse(rig.pane.liveActive(), then);
+                assertEquals(VeAutotunePane.START_WAITS, rig.pane.liveState.getText(), then);
+                assertEquals(edits, rig.ecu.edits, then);
+                assertEquals(1, rig.ecu.resets, then);
+
+                boolean goesOn = then.equals("loaded");
+                if (then.equals("another connection")) {
+                    rig.ecu.connection = new Object();
+                } else if (then.equals("another action")) {
+                    rig.pane.reset.doClick();
+                }
+                Map<String, Double> loaded = loads(1, false);
+                if (then.equals("the engine runs")) {
+                    loaded.put("RPMValue", 900.0);
+                }
+                looks(rig, loaded, 3);
+                assertEquals(goesOn, rig.pane.liveActive(), then + ": " + rig.pane.liveState.getText());
+                if (goesOn) {
+                    assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase(), rig.notes.toString());
+                } else {
+                    assertEquals(then.equals("another action") ? "" : then.equals("the engine runs")
+                        ? VeApplySequence.stopEngine(true) : VeAutotunePane.START_NOT_WAITING,
+                        rig.pane.liveState.getText());
+                    assertEquals(edits, rig.ecu.edits, then);
+                }
+                assertNull(rig.confirmText, then);
+                assertTrue(rig.notes.isEmpty(), then + rig.notes);
+            });
+        }
+    }
+
+    /** The ECU is on a new link and still loads its stored trims, with the engine at this speed. */
+    private static Map<String, Double> loadsOnANewLink(VeAutotuneLivePaneTest.Rig rig, boolean pending, double rpm) {
+        rig.ecu.running = rpm > 0;
+        Map<String, Double> frame = loads(1, pending);
+        frame.put("RPMValue", rpm);
+        if (pending) {
+            rig.ecu.connection = new Object();
+            looks(rig, frame, 0.5);
+            rig.notes.clear();
+        }
+        return frame;
+    }
+
+    /** The tab's own looks at the ECU, each with the frames since the last one; every trim read is answered a look later. */
+    private static void looks(VeAutotuneLivePaneTest.Rig rig, Map<String, Double> frame, double seconds) {
+        List<Consumer<double[][][]>> reads = new ArrayList<>();
+        rig.ecu.holdStartRead = true;
+        for (double t = 0; t < seconds; t += VeAutotunePane.TEST_FRAME_SECONDS) {
+            List<Consumer<double[][][]>> before = new ArrayList<>(reads);
+            reads.clear();
+            rig.frames(frame, VeAutotunePane.TEST_FRAME_SECONDS);
+            onItsWay(rig, reads);
+            rig.pane.refresh();
+            onItsWay(rig, reads);
+            before.forEach(read -> read.accept(VeApplySequenceTest.FakeEcu.copy(rig.ecu.trims)));
+        }
+        rig.ecu.holdStartRead = false;
+        reads.forEach(read -> read.accept(VeApplySequenceTest.FakeEcu.copy(rig.ecu.trims)));
+    }
+
+    private static void onItsWay(VeAutotuneLivePaneTest.Rig rig, List<Consumer<double[][][]>> reads) {
+        if (rig.ecu.heldStartRead != null) {
+            reads.add(rig.ecu.heldStartRead);
+            rig.ecu.heldStartRead = null;
+        }
+    }
+
+    /**
+     * [tag:ve_trim_load] A record of a move that owes nothing: the move is done, or a power cycle undid all of it. Start
+     * waits for the load, as only the trims after it tell, and then starts whatever the engine does.
+     */
+    @Test
+    void startDuringTheLoadWithARecordThatOwesNothing() throws Exception, IniParsingException {
+        for (boolean done : new boolean[]{true, false}) {
+            for (double rpm : new double[]{0, 900}) {
+                onTrims(0.04, -0.02, rig -> {
+                    String at = "done " + done + ", " + rpm + " rpm";
+                    ConfigurationImage before = rig.ecu.ram.clone();
+                    if (done) {
+                        rig.ecu.loads = rig.pane::trimLoad;
+                        rig.stopped();
+                        rig.pane.moveTrims.doClick();
+                        assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase(), at);
+                        rig.context.publishTuneBurn(rig.ecu.working.clone());
+                    } else {
+                        unfinishedMove(rig, 1);
+                        rig.ecu.trims = new double[][][]{trims(0.04), trims(-0.02)};
+                        rig.ecu.ram = before.clone();
+                        rig.ecu.working = before.clone();
+                        rig.context.fireConfigImageChanged(rig.ecu.working);
+                    }
+                    loadsOnANewLink(rig, true, rpm);
+                    assertEquals(!done, rig.pane.storedDebt.moving, at);
+                    int edits = rig.ecu.edits;
+                    int resets = rig.ecu.resets;
+                    rig.pane.start.doClick();
+                    looks(rig, loadsOnANewLink(rig, false, rpm), 3);
+                    assertTrue(rig.pane.liveActive(), at + ": " + rig.pane.liveState.getText());
+                    assertTrue(rig.notes.isEmpty(), at + rig.notes);
+                    assertNull(rig.confirmText, at);
+                    assertEquals(edits, rig.ecu.edits, at);
+                    assertEquals(resets, rig.ecu.resets, at);
+                    rig.pane.start.doClick();
+                    looks(rig, loadsOnANewLink(rig, false, rpm), 3);
+                    assertFalse(rig.pane.liveActive(), at + ": it starts once");
+                });
+            }
+        }
+    }
+
+    /**
+     * [tag:ve_trim_load] A power cycle took back the VE of a finished move, and the ECU had saved its cleared trims:
+     * the VE is owed. With the engine running the Start that waited only says so in the line.
+     */
+    @Test
+    void aStartThatWaitedAsksForTheStoppedEngineInTheLine() throws Exception, IniParsingException {
+        onTrims(0.04, -0.02, rig -> {
+            ConfigurationImage burned = rig.ecu.ram.clone();
+            rig.ecu.loads = rig.pane::trimLoad;
+            rig.stopped();
+            rig.pane.moveTrims.doClick();
+            assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase(), rig.notes.toString());
+            rig.ecu.working = burned.clone();
+            rig.ecu.ram = burned.clone();
+            rig.context.fireConfigImageChanged(rig.ecu.working);
+            loadsOnANewLink(rig, true, 900);
+            assertFalse(rig.pane.storedDebt.moving);
+            int edits = rig.ecu.edits;
+            rig.pane.start.doClick();
+            assertEquals(VeAutotunePane.START_WAITS, rig.pane.liveState.getText());
+            looks(rig, loadsOnANewLink(rig, false, 900), 3);
+            assertFalse(rig.pane.liveActive());
+            assertEquals(VeApplySequence.stopEngine(true), rig.pane.liveState.getText());
+            assertTrue(rig.notes.isEmpty(), rig.notes.toString());
+            assertNull(rig.confirmText);
+            assertEquals(edits, rig.ecu.edits);
+
+            // The operator presses himself: the window is back.
+            rig.pane.start.doClick();
+            assertFalse(rig.pane.liveActive());
+            assertEquals(Collections.singletonList(VeApplySequence.stopEngine(true)), rig.notes);
+        });
+    }
+
+    /** [tag:ve_trim_load] What Start waits for is over: it was pressed for the tune and the connection of then. */
+    @Test
+    void aStartThatWaitsIsForItsOwnTuneAndLink() throws Exception, IniParsingException {
+        for (String then : new String[]{"another tune", "another link as the press reads the trims"}) {
+            onTrims(0.04, -0.02, rig -> {
+                unfinishedMove(rig, 1);
+                Map<String, Double> loading = loadsOnANewLink(rig, true, 0);
+                if (then.equals("another tune")) {
+                    rig.pane.start.doClick();
+                    assertEquals(VeAutotunePane.START_WAITS, rig.pane.liveState.getText(), then);
+                    rig.ecu.edit(image -> image.getContent()[VeAutotuneTestModel.SPARE_OFFSET] ^= 1);
+                } else {
+                    rig.ecu.holdStartRead = true;
+                    rig.pane.start.doClick();
+                    rig.ecu.holdStartRead = false;
+                    rig.ecu.connection = new Object();
+                    rig.frames(loading, 0.3);
+                    rig.ecu.heldStartRead.accept(null);
+                    rig.ecu.heldStartRead = null;
+                }
+                rig.pane.refresh();
+                int edits = rig.ecu.edits;
+                looks(rig, loadsOnANewLink(rig, false, 0), 3);
+                assertFalse(rig.pane.liveActive(), then);
+                assertEquals(VeAutotunePane.START_NOT_WAITING, rig.pane.liveState.getText(), then);
+                assertEquals(edits, rig.ecu.edits, then);
+                assertTrue(rig.notes.isEmpty(), then + rig.notes);
             });
         }
     }

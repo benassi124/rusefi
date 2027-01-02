@@ -34,8 +34,10 @@ final class VeTrimDebtCheck {
     private boolean resetStillInRam;
     @Nullable
     private double[][][] expected;
+    /** [tag:ve_same_run] The run of the ECU that is checked: an answer is judged only while it lasts. */
     @Nullable
     private Object connection;
+    private int restarts;
     private int request;
     private double lastTick;
     private double deadline = Double.POSITIVE_INFINITY;
@@ -46,6 +48,14 @@ final class VeTrimDebtCheck {
     private boolean waitsForRun;
     /** The check failed only because the ECU was still loading its stored trims. */
     private boolean waitsForLoad;
+
+    private static final String LINK_LOST = "The connection to the ECU was lost while its learned trims were checked. "
+        + "They are checked again once it is back.";
+    /** Said while a load of the stored trims waits; the check runs again once it is through. */
+    static final String LOADING = "The ECU is still loading its stored learned trims. They are checked once it has "
+        + "them.";
+    /** Said of a restart whose load is not waiting any more. */
+    static final String RESTARTED = "The ECU restarted while its learned trims were checked. They are checked again.";
 
     /** Said when the trims do not show the ones an earlier Apply moved ({@link VeTrimMove#stored}). */
     static final String NOT_BACK = "Checked the ECU's learned trims: they cannot be recognised as the ones an earlier "
@@ -82,6 +92,8 @@ final class VeTrimDebtCheck {
         VeTrimDebtCheck check = new VeTrimDebtCheck(debt, ecu, veBytes);
         check.result = VeTrimDebt.Check.NOT_BACK;
         check.resetStillInRam = true;
+        check.connection = ecu.connection();
+        check.restarts = ecu.restarts();
         check.done(VeApplySequence.MOVED_FOR_LIVE);
         return check;
     }
@@ -95,6 +107,7 @@ final class VeTrimDebtCheck {
         askedBeforeRun = beforeRun;
         lastTick = now;
         connection = ecu.connection();
+        restarts = ecu.restarts();
         phase = Phase.READING;
         message = "Checking the ECU's learned trims: an earlier Apply moved them into the VE, and the ECU may have "
             + "loaded the old ones again.";
@@ -133,30 +146,54 @@ final class VeTrimDebtCheck {
 
     /**
      * The ECU's RAM holds cleared trims on a VE the record knows, while its flash may still hold the old ones, so a
-     * Burn saves the trims. Trims learned since are saved by the firmware itself after a few seconds of learning.
+     * Burn saves the trims. Trims learned since are saved by the firmware itself after a few seconds of learning. A
+     * restart ends that: the ECU has loaded what its flash holds.
      */
     boolean mayStillOwe() {
-        return phase == Phase.DONE && (result == VeTrimDebt.Check.CLEAR
+        return phase == Phase.DONE && ecu.restarts() == restarts && (result == VeTrimDebt.Check.CLEAR
             || result == VeTrimDebt.Check.NOT_BACK && resetStillInRam);
     }
 
     void tick(double now) {
         lastTick = now;
-        if (!busy()) {
+        if (!busy() || lost()) {
             return;
         }
-        Object current = ecu.connection();
-        if (current == null || current != connection) {
-            fail("The connection to the ECU was lost while its learned trims were checked. They are checked again "
-                + "once it is back.");
-        } else if (now > deadline) {
+        if (now > deadline) {
             fail("The ECU did not answer while its learned trims were checked. Check the connection; they are checked "
                 + "again.");
         }
     }
 
+    /**
+     * [tag:ve_same_run] Ends the check when the connection or the run of the ECU it began on is over: an answer of
+     * before says nothing of the ECU of now, and the check runs again.
+     * @return whether it ended
+     */
+    private boolean lost() {
+        Object current = ecu.connection();
+        if (current == null || current != connection) {
+            fail(LINK_LOST);
+            return true;
+        }
+        if (ecu.restarts() == restarts) {
+            return false;
+        }
+        waitsForLoad = ecu.trimLoad(null) == VeLtftTrims.Load.PENDING;
+        fail(waitsForLoad ? LOADING : RESTARTED);
+        return true;
+    }
+
+    /**
+     * [tag:ve_trim_debt_ecu] The record is not the one in hand any more: an answer that is still on its way does
+     * nothing, neither to the ECU nor to the record. The connection may be the same as before.
+     */
+    void cancel() {
+        fail("");
+    }
+
     private void onRead(int id, @Nullable double[][][] trims) {
-        if (id != request || phase != Phase.READING) {
+        if (id != request || phase != Phase.READING || lost()) {
             return;
         }
         byte[][] ve = veBytes.apply(ecu.ram());
@@ -169,7 +206,7 @@ final class VeTrimDebtCheck {
         VeLtftTrims.Load load = ecu.trimLoad(trims);
         if (load == VeLtftTrims.Load.PENDING) {
             waitsForLoad = true;
-            fail("The ECU is still loading its stored learned trims. They are checked once it has them.");
+            fail(LOADING);
             return;
         }
         if (load == VeLtftTrims.Load.UNPROVEN || askedBeforeRun && VeTrimMove.nearZero(trims)) {
@@ -214,7 +251,7 @@ final class VeTrimDebtCheck {
     }
 
     private void onReset(int id, boolean ok) {
-        if (id != request || phase != Phase.RESETTING) {
+        if (id != request || phase != Phase.RESETTING || lost()) {
             return;
         }
         if (!ok) {
@@ -231,7 +268,7 @@ final class VeTrimDebtCheck {
     }
 
     private void onConfirmed(int id, @Nullable double[][][] trims) {
-        if (id != request || phase != Phase.CONFIRMING) {
+        if (id != request || phase != Phase.CONFIRMING || lost()) {
             return;
         }
         if (trims == null || !VeTrimMove.cleared(expected, trims)) {
@@ -248,7 +285,7 @@ final class VeTrimDebtCheck {
     }
 
     private void onSaved(int id, boolean ok) {
-        if (id != request || phase != Phase.SAVING) {
+        if (id != request || phase != Phase.SAVING || lost()) {
             return;
         }
         debt.saved = ok;

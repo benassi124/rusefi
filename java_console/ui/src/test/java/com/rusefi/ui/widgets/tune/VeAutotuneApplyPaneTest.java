@@ -212,6 +212,27 @@ class VeAutotuneApplyPaneTest {
         });
     }
 
+    /** [tag:ve_ecu_restart] The ECU that took the Burn had just restarted, on a link that stays: it kept its old VE. */
+    @Test
+    void theWordOfTheRestartedEcuOnTheBurnOfAnApplyIsTakenBack() throws Exception, IniParsingException {
+        IniFileModel ini = VeAutotuneTestModel.ini();
+        SwingUtilities.invokeAndWait(() -> {
+            Rig rig = new Rig(ini, VeAutotuneTestModel.image(METRIC));
+            rig.collect();
+            Map<String, Double> up = frame(METRIC, 0, 100, 1.0, 1.0);
+            up.put(VeLtftTrims.UPTIME, 100.0);
+            rig.pane.showFrame(up);
+            rig.pane.apply.doClick();
+            rig.context.publishTuneBurn(rig.ecu.working.clone());
+            assertEquals(VeApplySequence.BURNED, rig.pane.applyState.getText());
+            up.put(VeLtftTrims.UPTIME, 1.0);
+            rig.pane.showFrame(up);
+            rig.pane.tickLive(1);
+            assertEquals(VeAutotunePane.OLD_TUNE, rig.pane.liveState.getText());
+            assertEquals("", rig.pane.applyState.getText());
+        });
+    }
+
     @Test
     void anUndoAfterAnApplyWithoutTrimsSaysTheOldVeIsBack() throws Exception, IniParsingException {
         IniFileModel ini = VeAutotuneTestModel.ini();

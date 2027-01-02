@@ -792,7 +792,7 @@ class VeRestoreAfterMoveTest {
                 double[][][] right = ride.startFuel;
                 ride.moveTrims();
                 ride.undoTo(tuned);
-                restart(ride, true);
+                oldTrimsAreBack(ride);
                 ride.engineStops();
                 ride.restore();
                 ride.undoTo(tuned);
@@ -856,7 +856,7 @@ class VeRestoreAfterMoveTest {
                 ride.storesTrims = false;
                 ride.apply();
                 ride.burn();
-                restart(ride, true);
+                oldTrimsAreBack(ride);
                 ride.engineStops();
                 java.util.function.Consumer<ConfigurationImage> burner = ride.rig.ecu.burner;
                 ride.rig.ecu.burner = image -> { };
@@ -901,6 +901,7 @@ class VeRestoreAfterMoveTest {
                     ride.start();
                     ride.hold(SESSION, 20);
                     if (sameLink) {
+                        ride.up = 0;
                         ride.load.put(VeLtftTrims.LOAD_PENDING, 1.0);
                         ride.hold(NEVER, 1);
                     } else {
@@ -918,7 +919,8 @@ class VeRestoreAfterMoveTest {
                     assertFalse(ride.rig.pane.liveActive(), at + ": " + text);
                     assertEquals(undone && sameLink, text.startsWith(VeAutotunePane.RESTARTED_MOVE), at + ": " + text);
                     assertEquals(!undone && sameLink, text.startsWith(VeAutotunePane.RESTARTED), at + ": " + text);
-                    assertEquals(!undone && !sameLink, text.contains("not burned yet are gone"), at + ": " + text);
+                    assertEquals(!undone && !sameLink, text.contains("cells not burned yet are gone"),
+                        at + ": " + text);
                 });
             }
         }
@@ -1107,7 +1109,6 @@ class VeRestoreAfterMoveTest {
                     ride.rig.ecu.upload = true;
                     if (sameLink) {
                         restart(ride, true);
-                        ride.rig.ecu.ram = ride.rig.ecu.working.clone();
                     } else {
                         ride.restarts(ride.rig.ecu.working.clone());
                     }
@@ -1183,11 +1184,32 @@ class VeRestoreAfterMoveTest {
         ride.load.put(VeLtftTrims.HITS, 0.0);
     }
 
-    /** The ECU restarts with its burned tune, or on the same link, which hides it, with the tune the console sent. */
+    /** The ECU holds the old trims again, and the live data showed no restart. */
+    private static void oldTrimsAreBack(VeStartFuelRide ride) {
+        ride.rig.ecu.trims = VeApplySequenceTest.FakeEcu.copy(ride.flashTrims);
+        ride.hold(NEVER, 1);
+    }
+
+    /**
+     * The ECU restarts with its burned tune, or with the tune the console sent on a link that outlives it: the console
+     * opens that one again once the live data shows the restart ([tag:ve_ecu_restart]).
+     */
     private static void restart(VeStartFuelRide ride, boolean sameLink) {
         if (sameLink) {
             ride.rig.ecu.trims = VeApplySequenceTest.FakeEcu.copy(ride.flashTrims);
+            boolean[] closed = {false};
+            ride.rig.pane.reopenLink = () -> {
+                ride.rig.disconnect();
+                closed[0] = true;
+                return true;
+            };
             ride.up = 0;
+            ride.hold(NEVER, VeAutotunePane.TEST_FRAME_SECONDS);
+            assertTrue(closed[0], "the restart is seen");
+            if (ride.rig.ecu.upload) {
+                ride.rig.ecu.ram = ride.rig.ecu.working.clone();
+            }
+            ride.rig.reconnect();
             ride.hold(NEVER, 1);
         } else {
             ride.restarts(ride.flash.clone());
@@ -1380,11 +1402,104 @@ class VeRestoreAfterMoveTest {
                 assertFalse(ride.rig.pane.liveActive(), "the restart ends the session");
                 ride.load.put(VeLtftTrims.LOAD_PENDING, 0.0);
                 ride.hold(NEVER, 4);
+                // [tag:ve_same_run] A move waits until the console has read the tune of the ECU that restarted again.
+                ride.rig.ecu.connection = new Object();
+                ride.hold(NEVER, 4);
                 ride.moveTrims();
                 if (ride.rig.pane.restore.isEnabled()) {
                     ride.restore();
                 }
                 ride.assertFuelOfStart(trim + " %");
+            });
+        }
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The Burn of a move went to an ECU that just restarted: it runs the VE from before the move
+     * with its trims, and the record does not take the moved VE for burned.
+     */
+    @Test
+    void aBurnOfTheRestartedEcuDoesNotCountForTheMove() throws Exception, IniParsingException {
+        for (double trim : new double[]{8, -8}) {
+            VeStartFuelRide.on(trims(trim), ride -> {
+                reportsItsLoad(ride);
+                ride.hold(NEVER, 2);
+                ride.noteFuel();
+                ConfigurationImage before = ride.flash.clone();
+                ride.storesTrims = false;
+                ride.moveTrims();
+                ride.rig.ecu.burner = image -> ride.rig.context.publishTuneBurn(image.clone());
+                ride.rig.pane.burn.doClick();
+                VeTrimDebt record = VeTrimDebt.load(ride.settings.getChild(VeTrimDebt.NODE));
+                assertTrue(record.saved && record.burned().size() == 1, trim + " %: so it seems");
+                assertFalse(ride.rig.pane.burnArea.text().contains("not burned yet"), ride.rig.pane.burnArea.text());
+
+                ride.rig.pane.reopenLink = () -> {
+                    ride.rig.disconnect();
+                    return true;
+                };
+                ride.up = 0;
+                ride.hold(NEVER, VeAutotunePane.TEST_FRAME_SECONDS);
+                record = VeTrimDebt.load(ride.settings.getChild(VeTrimDebt.NODE));
+                assertFalse(record.saved, trim + " %");
+                ride.restarts(before);
+                ride.hold(NEVER, 3);
+                ride.engineStops();
+                ride.assertFuelOfStart(trim + " %");
+                assertEquals(1, ride.rig.ecu.resets, trim + " %: the trims stay");
+                record = VeTrimDebt.load(ride.settings.getChild(VeTrimDebt.NODE));
+                assertTrue(record == null || record.burned().isEmpty(), trim + " %");
+            });
+        }
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Where the console does not open the link again by itself, a restart before or during Restore
+     * leaves the ECU alone: the VE to write would go by a tune the ECU does not run. On the next link Restore works.
+     */
+    @Test
+    void theEcuRestartsOnALinkThatStays() throws Exception, IniParsingException {
+        for (String when : new String[]{"before the press", "while the trims are read", "while the question is open"}) {
+            VeStartFuelRide.on(trims(-8), ride -> {
+                reportsItsLoad(ride);
+                ride.session();
+                ride.storesTrims = false;
+                ride.apply();
+                ride.hold(NEVER, 2);
+                Runnable restart = () -> {
+                    ride.rig.ecu.trims = VeApplySequenceTest.FakeEcu.copy(ride.flashTrims);
+                    ride.up = 0;
+                    ride.hold(NEVER, 1);
+                };
+                byte[] applied = ride.rig.ecu.ram.getContent().clone();
+                if (when.equals("before the press")) {
+                    restart.run();
+                    ride.rig.pane.restore.doClick();
+                } else if (when.equals("while the trims are read")) {
+                    ride.rig.ecu.holdStartRead = true;
+                    ride.rig.pane.restore.doClick();
+                    ride.rig.ecu.holdStartRead = false;
+                    restart.run();
+                    ride.rig.ecu.heldStartRead.accept(trims(0));
+                } else {
+                    ride.rig.whileAsked = restart;
+                    ride.rig.pane.restore.doClick();
+                    assertEquals(1, ride.asked.size());
+                }
+                ride.hold(NEVER, 3);
+                assertArrayEquals(applied, ride.rig.ecu.ram.getContent(), when);
+                String text = says(ride);
+                assertTrue(text.startsWith(VeAutotunePane.OLD_TUNE) || text.startsWith(OTHER_ECU)
+                    && text.endsWith(VeAutotunePane.OLD_TUNE), when + ": " + text);
+                assertFalse(ride.rig.pane.burn.isEnabled(), when);
+
+                ride.rig.whileAsked = null;
+                ride.rig.reconnect();
+                ride.hold(NEVER, 1);
+                assertFalse(says(ride).contains(VeAutotunePane.OLD_TUNE), when + ": " + says(ride));
+                ride.engineStops();
+                ride.restore();
+                ride.assertFuelOfStart(when);
             });
         }
     }
@@ -1509,6 +1624,7 @@ class VeRestoreAfterMoveTest {
                 byte[] before = ride.rig.ecu.ram.getRange(18, 80);
                 ride.up = 0;
                 ride.load.put(VeLtftTrims.LOAD_PENDING, 1.0);
+                ride.rig.reconnect();
                 ride.hold(NEVER, 1);
                 ride.rig.whileAsked = () -> ride.hold(NEVER, 1);
                 ride.rig.ecu.holdStartRead = true;

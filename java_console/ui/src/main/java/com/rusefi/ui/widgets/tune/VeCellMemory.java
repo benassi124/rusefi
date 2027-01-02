@@ -30,8 +30,9 @@ import java.util.Map;
  * or written.
  * <p>
  * One set per ECU and VE field, saved in a child of the feature's settings node ({@link #NODE}): the ECU is known by a
- * one-way hash of its MCU unique id, else of the tune's VIN, else all ECUs without either share one set
- * ({@link #identity}). A cell's mark holds only while the cell's VE equals the value stored with it, so any change
+ * one-way hash of the MCU unique id in its tune, else of the tune's VIN, else all ECUs without either share one set
+ * ({@link #identity}). Both come along with a tune that was loaded, which is enough here. A cell's mark holds only
+ * while the cell's VE equals the value stored with it, so any change
  * outside the tool (an edit in Tuning, another tune, Undo, Restore starting VE, a power cycle back to a burned VE)
  * drops it; a change of the table's axes or size drops the table's marks. At most {@link #MAX_ECUS} ECUs are kept;
  * the set used least recently goes first. A stored set that cannot be read is ignored.
@@ -442,8 +443,9 @@ final class VeCellMemory {
     }
 
     /**
-     * Who the ECU is: a one-way hash of the MCU unique id the firmware puts into the tune it reports
-     * ({@code device_uid1..3}), else of the tune's VIN ({@code vinNumber}), else {@link #SHARED}. Only the hash is kept.
+     * Whose tune this is: a one-way hash of the MCU unique id in it ({@code device_uid1..3}), else of its VIN
+     * ({@code vinNumber}), else {@link #SHARED}. Only the hash is kept. The id is the tune's copy: mostly 0, and
+     * another ECU's where that one's tune was loaded. {@link VeEcuWatch} says who the ECU itself is.
      */
     static String identity(@Nullable IniFileModel ini, @Nullable ConfigurationImage image) {
         if (ini == null || image == null) {
@@ -489,7 +491,7 @@ final class VeCellMemory {
         return true;
     }
 
-    private static String hash(String kind, byte[] value) {
+    static String hash(String kind, byte[] value) {
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             sha.update(kind.getBytes(StandardCharsets.US_ASCII));

@@ -348,14 +348,8 @@ final class VeTableCells {
      */
     boolean refresh(Changed changed) {
         long now = clock.getAsLong();
-        boolean due = dirty || source.stamp() != stamp || source.live() != live || source.limits() != limits;
-        boolean data = false;
-        for (int t = 0; t < tables.length; t++) {
-            data |= source.tune(t).updates != updates[t];
-            due |= (source.tune(t).stopMessage() != null) != stopped[t];
-        }
         boolean scale = false;
-        if (due || data && now - computedAt >= RECOMPUTE_MILLIS) {
+        if (due() || newData() && now - computedAt >= RECOMPUTE_MILLIS) {
             scale = compute(now, changed);
         }
         for (int t = 0; t < tables.length; t++) {
@@ -370,6 +364,28 @@ final class VeTableCells {
             }
         }
         return scale;
+    }
+
+    /** Something changed that is taken at the next refresh, however long ago the last one was. */
+    private boolean due() {
+        boolean due = dirty || source.stamp() != stamp || source.live() != live || source.limits() != limits;
+        for (int t = 0; t < tables.length; t++) {
+            due |= (source.tune(t).stopMessage() != null) != stopped[t];
+        }
+        return due;
+    }
+
+    private boolean newData() {
+        boolean data = false;
+        for (int t = 0; t < tables.length; t++) {
+            data |= source.tune(t).updates != updates[t];
+        }
+        return data;
+    }
+
+    /** [tag:ve_session_report] The cells hold all there is now: nothing waits for the next refresh. */
+    boolean current() {
+        return !due() && !newData();
     }
 
     /** The VE view's number: the VE in the ECU once a live session holds the table, before that the VE after Apply. */

@@ -11,7 +11,9 @@ import java.util.List;
 /**
  * [tag:ve_restore_after_move] The fuel every cell had at Start, once a move of the ECU's learned trims into the VE
  * (Apply to ECU, Move trims) began after the session. Restore starting VE brings back that fuel, not the VE of Start: the
- * move clears the trims that were part of the fuel of Start, so that VE alone would run every cell off by its trim.
+ * move clears the trims that were part of the fuel of Start, so that VE alone would run every cell off by its trim. The
+ * same where the VE of Start holds trims of a move before it, and a restart of the ECU brought those back
+ * ({@link #returned}): on top of that VE they count twice.
  * <p>
  * Per cell, with s the VE at Start, a the trim the ECU had then and t the one it has when Restore is pressed, the VE is
  * s x (1 + a) / (1 + t). So it holds the trims of Start while they are cleared, is the VE of Start again when the ECU
@@ -36,6 +38,10 @@ final class VeStartFuel {
     private final boolean[][][] atLeastStart;
     /** The trims each move since Start put into the VE, oldest first: a restart of the ECU may load them again. */
     private final List<double[][][]> moved = new ArrayList<>();
+    /** {@link #returned} made it: a cell that has its fuel of Start keeps the VE it has. */
+    private boolean keepsVe;
+    /** {@link #returned} left out a trim that live tuning cleared. */
+    private boolean clearedOut;
     /** The newest answer of {@link #ve} and the trims it is for: asked again on every look at the buttons. */
     @Nullable
     private Ve newest;
@@ -74,6 +80,32 @@ final class VeStartFuel {
                 }
             }
         }
+    }
+
+    /**
+     * The VE of Start holds trims of a move before it, and the ECU has them again. A negative trim that it had learned
+     * anew by Start and live tuning cleared is not counted in: the cell gets the fuel the VE of Start gives without it.
+     * @param atStart per bank, the trims the ECU added at Start
+     * @param back the moved trims the ECU holds again
+     * @param cleared live tuning cleared the cell's trim during the session
+     */
+    static VeStartFuel returned(List<VeAutotune> tunes, byte[][] startVe, double[][][] atStart, double[][][] back,
+                                Cell cleared) {
+        Cell none = (table, row, col) -> false;
+        VeStartFuel fuel = new VeStartFuel(tunes, startVe, atStart, atStart, none, none);
+        for (int t = 0; t < fuel.startTrim.length; t++) {
+            for (int row = 0; row < fuel.startTrim[t].length; row++) {
+                for (int col = 0; col < fuel.startTrim[t][row].length; col++) {
+                    if (fuel.startTrim[t][row][col] < 0 && cleared.test(t, row, col)) {
+                        fuel.startTrim[t][row][col] = 0;
+                        fuel.clearedOut = true;
+                    }
+                }
+            }
+        }
+        fuel.moved(back);
+        fuel.keepsVe = true;
+        return fuel;
     }
 
     private static double trim(double[][][] trims, VeAutotune tune, int row, int col) {
@@ -116,7 +148,7 @@ final class VeStartFuel {
     }
 
     /**
-     * @param image any image of this tune, for its layout
+     * @param image any image of this tune, for its layout; for {@link #returned} the one the ECU runs
      * @param now per bank, the ECU's trims; null when it adds none
      * @param kept the moved trims the ECU holds again, which a restart leaves it; null for none
      */
@@ -125,12 +157,13 @@ final class VeStartFuel {
             return newest;
         }
         byte[][] bytes = new byte[tunes.size()][];
-        boolean richer = false;
+        boolean richer = clearedOut;
         boolean trimsIn = false;
         boolean needsTrims = false;
         for (int t = 0; t < bytes.length; t++) {
             VeAutotune tune = tunes.get(t);
             ConfigurationImage scratch = image.clone();
+            Double[][] runs = ConfigurationImageGetterSetter.getArrayValues(tune.ve.field, image);
             System.arraycopy(startVe[t], 0, scratch.getContent(), tune.ve.field.getOffset(), startVe[t].length);
             Double[][] start = ConfigurationImageGetterSetter.getArrayValues(tune.ve.field, scratch);
             for (int row = 0; row < start.length; row++) {
@@ -138,6 +171,11 @@ final class VeStartFuel {
                     double trim = now == null ? 0 : trim(now, tune, row, col);
                     double keptTrim = kept == null ? 0 : trim(kept, tune, row, col);
                     double value = value(t, row, col, start[row][col], trim);
+                    if (keepsVe
+                            && tune.withOtherTrim(runs[row][col], trim, startTrim[t][row][col]) == start[row][col]) {
+                        // Moved again it is the VE of Start: two roundings to the grid can lie a step apart.
+                        value = runs[row][col];
+                    }
                     richer |= atLeastStart[t][row][col] && value > withTrim(t, row, col, start[row][col], trim);
                     trimsIn |= value != start[row][col] && value(t, row, col, start[row][col], 0) != start[row][col];
                     needsTrims |= trim - keptTrim > COUNTED_TRIM

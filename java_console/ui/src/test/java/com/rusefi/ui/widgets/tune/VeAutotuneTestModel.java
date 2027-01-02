@@ -173,6 +173,15 @@ final class VeAutotuneTestModel {
         return ini;
     }
 
+    /** {@link #ini()} of a firmware that tells which chip it runs on. */
+    static IniFileModel serialIni() throws IniParsingException {
+        return ini(MASTER_SIGNATURE, true, "{ Gego }", VeEcuWatch.SERIAL + " = scalar, U32, " + SERIAL_OFFSET
+            + ", \"\", 1, 0\n", mapsWithFilters());
+    }
+
+    /** Where {@link #serialIni()} has the chip's number. */
+    static final int SERIAL_OFFSET = 876;
+
     /** The flag of {@link #pageRefreshIni()}: the page is read again when it goes up. */
     static final String PAGE_REFRESH_CHANNEL = "tunePageRefresh";
 
@@ -196,6 +205,17 @@ final class VeAutotuneTestModel {
             + filters()
             + "veAnalyzeMap = ve2TableTbl, veAnalyzeTargetTableTbl, veAnalyzeAfrLambda2, egoCorrectionForVeAnalyze2, { 1 }\n"
             + filters();
+    }
+
+    /**
+     * {@link #ini()} of another firmware.
+     * @param frontFirst it has the front VE table first, so the VE tables do not sit where those of {@link #ini()} do
+     */
+    static IniFileModel otherFirmwareIni(boolean frontFirst) throws IniParsingException {
+        String maps = mapsWithFilters();
+        int front = maps.indexOf("veAnalyzeMap = ve2TableTbl");
+        return ini("rusEFI master.2026.11.30.hd81.test", true, "{ Gego }", "",
+            frontFirst ? maps.substring(front) + maps.substring(0, front) : maps);
     }
 
     /** {@link #ini()} with the trim tables shifted by 1 % (an INI translation). */

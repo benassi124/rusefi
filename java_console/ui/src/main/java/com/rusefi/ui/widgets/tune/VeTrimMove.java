@@ -86,7 +86,7 @@ final class VeTrimMove {
 
     /** What the executor knows right before it acts. */
     static final class Facts {
-        /** Connected, on the connection the move began on. */
+        /** Connected, on the connection the move began on, and the ECU has not restarted since ([tag:ve_same_run]). */
         final boolean link;
         /** Live RPM 0 on fresh live data. */
         final boolean stopped;

@@ -152,7 +152,8 @@ final class VeStartFuelRide {
     }
 
     private double trim(int table, int row, int col) {
-        return applied() ? rig.ecu.trims[table][row][col] : 0;
+        // The tune's fuel bank of the cylinder, 0 or 1 as stored.
+        return applied() ? rig.ecu.trims[rig.ecu.ram.getContent()[141 + table]][row][col] : 0;
     }
 
     double fuel(int table, int row, int col) {
@@ -351,6 +352,16 @@ final class VeStartFuelRide {
         rig.context.fireConfigImageChanged(rig.ecu.working);
         rig.pane.refresh();
         engineStops();
+    }
+
+    /** The link drops and comes back under an ECU that runs on: VE, trims and uptime are what they were. */
+    void linkDrops() {
+        rig.disconnect();
+        rig.pane.refresh();
+        rig.ecu.connection = new Object();
+        rig.link();
+        rig.context.fireConfigImageChanged(rig.ecu.working);
+        rig.pane.refresh();
     }
 
     /** A line of the tab as plain text. */

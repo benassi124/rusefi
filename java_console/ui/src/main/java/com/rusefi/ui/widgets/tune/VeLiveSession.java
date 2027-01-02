@@ -78,6 +78,8 @@ final class VeLiveSession {
     private final boolean[] writable;
     /** Per table and cell, the VE at Start: what the session limits are relative to. */
     private final double[][][] startFuel;
+    /** [tag:ve_session_report] The VE at Start, also where {@link #startFuel} moved with an edit. */
+    private final double[][][] veAtStart;
     /** The ECU adds its learned trims to the fuel, so a leaner write needs a fresh read of them. */
     private final boolean trimsCounted;
     /** Per table, the newest good trim read [row][col] as fractions; null while none or after a failed read. */
@@ -160,6 +162,7 @@ final class VeLiveSession {
         this.limits = limits;
         writable = new boolean[tunes.size()];
         startFuel = new double[tunes.size()][][];
+        veAtStart = new double[tunes.size()][][];
         startBytes = new byte[tunes.size()][];
         handEdited = new boolean[tunes.size()][][];
         offsets = new int[tunes.size()];
@@ -170,6 +173,7 @@ final class VeLiveSession {
             startFlaggedFuel[t] = tune.flaggedFuel();
             writable[t] = t < selected.length && selected[t] && tune.stopMessage() == null;
             startFuel[t] = new double[tune.ve.y.length][tune.ve.x.length];
+            veAtStart[t] = new double[tune.ve.y.length][tune.ve.x.length];
             handEdited[t] = new boolean[tune.ve.y.length][tune.ve.x.length];
             leanDueSince[t] = new double[tune.ve.y.length][tune.ve.x.length];
             settledDueSince[t] = new double[tune.ve.y.length][tune.ve.x.length];
@@ -180,6 +184,7 @@ final class VeLiveSession {
                 Arrays.fill(outsideWrittenAt[t][row], Double.NEGATIVE_INFINITY);
                 for (int col = 0; col < tune.ve.x.length; col++) {
                     startFuel[t][row][col] = tune.ve.values[row][col];
+                    veAtStart[t][row][col] = tune.ve.values[row][col];
                 }
             }
             startBytes[t] = tune.veBytes(start);
@@ -1148,6 +1153,17 @@ final class VeLiveSession {
     boolean handEdited(int table, int row, int col) {
         return table >= 0 && table < handEdited.length && row >= 0 && row < handEdited[table].length && col >= 0
             && col < handEdited[table][row].length && handEdited[table][row][col];
+    }
+
+    /** [tag:ve_session_report] The VE of the cell when Start was pressed, whatever was typed into it since. */
+    double veAtStart(int table, int row, int col) {
+        return veAtStart[table][row][col];
+    }
+
+    /** The last write to the cell was sent and never confirmed: the ECU runs it, or the VE the tables hold. */
+    boolean unconfirmed(int table, int row, int col) {
+        return sent != null && sent.changes.stream()
+            .anyMatch(change -> change.table == table && change.row == row && change.col == col);
     }
 
     /** Some cell of some table was edited by hand during the session. */

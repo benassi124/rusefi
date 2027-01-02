@@ -174,6 +174,29 @@ class VeAutotuneLivePaneTest {
             ecu.connection = null;
         }
 
+        /** [tag:ve_ecu_restart] The user connected again: the console has read the ECU's tune once more. */
+        void reconnect() {
+            ecu.connection = new Object();
+            link();
+            pane.refresh();
+        }
+
+        /** [tag:ve_ecu_restart] Neither Start nor Restore does anything on a connection the ECU restarted on. */
+        void refusesOldTune() {
+            int edits = ecu.edits;
+            for (javax.swing.JButton button : new javax.swing.JButton[]{pane.start, pane.restore}) {
+                if (button.isEnabled()) {
+                    notes.clear();
+                    button.doClick();
+                    assertEquals(java.util.Collections.singletonList(VeAutotunePane.OLD_TUNE), notes);
+                }
+            }
+            assertFalse(pane.liveActive());
+            assertEquals(edits, ecu.edits);
+            assertFalse(pane.burn.isEnabled());
+            assertEquals("", pane.burnState.getText());
+        }
+
         /**
          * Frames at one point; at cell 1/1 the engine follows the ECU's RAM: its VE is reported, and the given
          * lambda, which holds for the VE at the start, changes with it.
@@ -1222,7 +1245,7 @@ class VeAutotuneLivePaneTest {
     }
 
     /** veOverrideMode = TPS with speed density: the VE on throttle, the trims on MAP. */
-    private static ConfigurationImage otherLoad(IniFileModel ini) {
+    static ConfigurationImage otherLoad(IniFileModel ini) {
         ConfigurationImage image = VeAutotuneTestModel.ltftCorrecting(VeAutotuneTestModel.image(METRIC));
         image.getContent()[138] = 2;
         assertFalse(VeLtftTrims.veUsesFuelingLoad(ini, image));
@@ -2260,10 +2283,15 @@ class VeAutotuneLivePaneTest {
             assertTrue(text.contains("the ECU restarted"), text);
             // Only counted, the trims cannot come back on top of a VE they were moved into: the ECU runs as burned.
             assertTrue(text.startsWith(VeAutotunePane.RESTARTED), text);
+            // The console's copy of the tune is of before the restart until the user connects again.
+            assertTrue(text.endsWith(VeAutotunePane.RECONNECT_FIRST), text);
+            rig.refusesOldTune();
             // The working tune is sent again: writing does not go on by itself.
             rig.ecu.ram = rig.ecu.working.clone();
+            rig.reconnect();
             rig.frames(restarted, 5);
             assertEquals(edits, rig.ecu.edits);
+            assertFalse(rig.pane.liveState.getText().contains(VeAutotunePane.RECONNECT_FIRST));
             // Restore reads the trims first. Here the ECU loaded other trims than it had at Start: neither VE is known
             // to give the fuel of Start, so nothing is written.
             rig.ecu.trims = new double[][][]{trims(0.05), trims(0.03)};
@@ -2640,7 +2668,9 @@ class VeAutotuneLivePaneTest {
             pending.put(VeLtftTrims.LOAD_PENDING, 1.0);
             live.frames(pending, 0.3);
             assertFalse(live.pane.liveActive());
+            live.refusesOldTune();
             live.ecu.ram = live.ecu.working.clone();
+            live.reconnect();
             live.frames(boot(), 0.3);
             int edits = live.ecu.edits;
             live.pane.restore.doClick();
@@ -2687,6 +2717,212 @@ class VeAutotuneLivePaneTest {
                 assertTrue(rig.pane.liveActive());
                 assertFalse(rig.pane.liveState.getText().contains("Trims not read"), rig.pane.liveState.getText());
             }
+        });
+    }
+
+    /** The engine runs at this lambda while the ECU loads its stored trims, or once that went well. */
+    private static Map<String, Double> whileLoading(boolean pending, double lambda) {
+        Map<String, Double> frame = VeAutotuneTestModel.rescueFrame(3000, 70, lambda, lambda);
+        frame.put(VeLtftTrims.LOAD_PENDING, pending ? 1.0 : 0.0);
+        frame.put(VeLtftTrims.LOAD_ERROR, 0.0);
+        return frame;
+    }
+
+    /** [tag:ve_trim_load] Start is pressed while the ECU still loads its stored trims. */
+    @Test
+    void startWhileTheTrimsLoadGoesLiveAndWaitsForThem() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            Rig rig = trimRig(false, new double[][][]{trims(-0.04), trims(-0.04)});
+            rig.frames(whileLoading(true, 1.08), 1);
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            double rear = rig.rear(2, 2);
+            int from = rig.events.size();
+            loads(rig, whileLoading(true, 1.08), 5);
+            assertTrue(rig.rear(2, 2) > rear * 1.05, "fuel is added at once: " + rig.rear(2, 2));
+            loads(rig, whileLoading(true, 0.90), 2);
+            double added = rig.rear(2, 2);
+            loads(rig, whileLoading(true, 0.90), 15);
+            assertEquals(added, rig.rear(2, 2), 0, "and none comes out");
+            assertEquals(0, reads(from(rig, from)), from(rig, from).toString());
+
+            // The load is over, and the ECU does not answer at first.
+            rig.ecu.holdStartRead = true;
+            loads(rig, whileLoading(false, 0.90), 2);
+            assertEquals(1, reads(from(rig, from)), "at once: " + from(rig, from));
+            rig.ecu.holdStartRead = false;
+            rig.ecu.heldStartRead.accept(VeApplySequenceTest.FakeEcu.copy(rig.ecu.trims));
+            loads(rig, whileLoading(false, 0.90), 15);
+            assertTrue(rig.rear(2, 2) < added * 0.97, "now fuel comes out: " + rig.rear(2, 2));
+            assertTrue(rig.notes.isEmpty(), rig.notes.toString());
+        });
+    }
+
+    /** [tag:ve_trim_load] The same in a session whose ECU comes back loading: only the cells it rode then lose data. */
+    @Test
+    void aSessionKeepsTheReadingsFromBeforeTheLoad() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            Rig rig = trimRig(false, new double[][][]{trims(-0.04), trims(-0.04)});
+            Map<String, Double> before = VeAutotuneTestModel.rescueFrame(1000, 30, 1.0, 1.0);
+            before.put(VeLtftTrims.LOAD_PENDING, 0.0);
+            before.put(VeLtftTrims.LOAD_ERROR, 0.0);
+            rig.frames(before, 1);
+            rig.pane.start.doClick();
+            rig.frames(before, 5);
+            VeAutotune rear = rig.pane.tunesForUnitTest().get(REAR);
+            double kept = rear.secondsSinceChange(0, 0);
+            assertTrue(kept > 2, "seconds " + kept);
+
+            rig.disconnect();
+            rig.pane.refresh();
+            rig.reconnect();
+            loads(rig, whileLoading(true, 1.0), 4);
+            assertTrue(rear.secondsSinceChange(2, 2) > 2);
+            loads(rig, whileLoading(false, 1.0), VeAutotunePane.TEST_FRAME_SECONDS);
+            assertEquals(0, rear.secondsSinceChange(2, 2), 0.1);
+            assertTrue(rear.secondsSinceChange(0, 0) >= kept, "seconds " + rear.secondsSinceChange(0, 0));
+        });
+    }
+
+    /**
+     * [tag:ve_trim_load] A reading is judged some frames after it came. One from during the load that is judged once
+     * the load is over is not learned either.
+     */
+    @Test
+    void aReadingFromTheLoadIsNotLearnedOnceItIsOver() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (boolean loads : new boolean[]{true, false}) {
+                Rig rig = trimRig(false, new double[][][]{trims(-0.04), trims(-0.04)});
+                Map<String, Double> elsewhere = VeAutotuneTestModel.rescueFrame(1000, 30, 1.0, 1.0);
+                elsewhere.put(VeLtftTrims.LOAD_PENDING, 0.0);
+                elsewhere.put(VeLtftTrims.LOAD_ERROR, 0.0);
+                rig.pane.collect.setSelected(true);
+                rig.frames(whileLoading(loads, 1.0), 3);
+                VeAutotune rear = rig.pane.tunesForUnitTest().get(REAR);
+                double judged = rear.secondsSinceChange(2, 2);
+                assertTrue(judged > 1, "seconds " + judged);
+                rig.frames(elsewhere, 3);
+                if (loads) {
+                    assertEquals(0, rear.secondsSinceChange(2, 2), 0);
+                } else {
+                    assertTrue(rear.secondsSinceChange(2, 2) > judged, "the last readings count without a load");
+                }
+            }
+        });
+    }
+
+    /**
+     * [tag:ve_restore_after_move] A new link finds the ECU loading its stored trims, so it restarted, and no read
+     * before the end of the load says which ones: Restore reads them and writes nothing for other trims than those of
+     * Start.
+     */
+    @Test
+    void restoreReadsTheTrimsAfterALoadOnANewLink() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            Rig rig = trimRig(false, new double[][][]{trims(0), trims(0)});
+            Map<String, Double> lean = VeAutotuneTestModel.rescueFrame(2000, 50, 1.08, 1.08);
+            lean.put(VeLtftTrims.LOAD_PENDING, 0.0);
+            lean.put(VeLtftTrims.LOAD_ERROR, 0.0);
+            rig.frames(lean, 1);
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            rig.frames(lean, 6);
+            assertTrue(rig.ecu.edits > 0);
+            rig.pane.refresh();
+            rig.disconnect();
+            rig.pane.refresh();
+            rig.reconnect();
+            lean.put(VeLtftTrims.LOAD_PENDING, 1.0);
+            rig.frames(lean, 1);
+            assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
+            rig.pane.start.doClick();
+            assertFalse(rig.pane.liveActive());
+
+            rig.ecu.trims = new double[][][]{trims(0.05), trims(0.03)};
+            lean.put(VeLtftTrims.LOAD_PENDING, 0.0);
+            rig.frames(lean, 1);
+            int edits = rig.ecu.edits;
+            rig.pane.restore.doClick();
+            String text = rig.pane.liveState.getText();
+            assertTrue(text.contains("Nothing was written: the ECU's learned trims are not the ones it had at Start"),
+                text);
+            assertEquals(edits, rig.ecu.edits);
+        });
+    }
+
+    /** The same link loss, but the new link finds no load: that it has told nothing at first is no restart. */
+    @Test
+    void aNewLinkWithoutALoadIsNoRestart() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            Rig rig = trimRig(false, new double[][][]{trims(0), trims(0)});
+            Map<String, Double> lean = VeAutotuneTestModel.rescueFrame(2000, 50, 1.08, 1.08);
+            lean.put(VeLtftTrims.LOAD_PENDING, 0.0);
+            lean.put(VeLtftTrims.LOAD_ERROR, 0.0);
+            rig.frames(lean, 1);
+            double start = rig.rear(1, 1);
+            rig.pane.start.doClick();
+            rig.frames(lean, 6);
+            assertTrue(rig.rear(1, 1) > start);
+            rig.ecu.trims = new double[][][]{trims(0.05), trims(0.03)};
+            rig.pane.refresh();
+            rig.disconnect();
+            rig.pane.refresh();
+            rig.reconnect();
+            rig.frames(lean, 1);
+            assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
+            rig.pane.start.doClick();
+            int reads = rig.ecu.reads;
+            rig.pane.restore.doClick();
+            assertEquals(reads, rig.ecu.reads);
+            assertEquals(start, rig.rear(1, 1), 1e-9, rig.pane.liveState.getText());
+        });
+    }
+
+    /** Frames of a session that waits for the stored trims: it goes on, and blames nobody ([tag:ve_trim_load]). */
+    private static void loads(Rig rig, Map<String, Double> frame, double seconds) {
+        for (double t = 0; t < seconds; t += VeAutotunePane.TEST_FRAME_SECONDS) {
+            frame.put("currentVe", rig.rear(2, 2));
+            frame.put("ve2value", VeOldLimits.tune(new VeAutotune(rig.ini, rig.ecu.ram,
+                rig.ini.getVeAnalyzeMaps().get(1))).ve.values[2][2]);
+            rig.frames(frame, VeAutotunePane.TEST_FRAME_SECONDS);
+            assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
+            String text = rig.pane.liveState.getText();
+            assertFalse(text.contains("Trims not read") || text.contains("did not answer"), text);
+        }
+    }
+
+    /**
+     * [tag:ve_trim_load] An engine reads richer or leaner than with its trims while the ECU loads them: the cells that
+     * took such readings must not lose fuel on them once the trims are known.
+     */
+    @Test
+    void readingsFromDuringTheLoadTakeNoFuelOutAfterIt() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IniFileModel ini;
+            try {
+                // The ECU does not say which trim it applies, so nothing shows that these readings had none.
+                ini = VeAutotuneTestModel.noAppliedTrimIni();
+            } catch (IniParsingException e) {
+                throw new IllegalStateException(e);
+            }
+            Rig rig = new Rig(ini, VeAutotuneTestModel.ltftCorrecting(VeAutotuneTestModel.image(METRIC)),
+                new double[][][]{trims(-0.08), trims(-0.08)});
+            VeAutotuneTestModel.collect(rig.pane, whileLoading(true, 0.92), VeAutotuneTestModel.FULL_FRAMES);
+            Map<String, Double> idle = VeAutotuneTestModel.rescueFrame(1000, 30, 1.0, 1.0);
+            idle.put(VeLtftTrims.LOAD_PENDING, 0.0);
+            idle.put(VeLtftTrims.LOAD_ERROR, 0.0);
+            rig.frames(idle, 1);
+            double old = rig.rear(2, 2);
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            rig.frames(idle, 10);
+            // The stored trim takes these 8 % out already.
+            assertEquals(old, rig.rear(2, 2), 0);
+            // With its trim the engine reads right, and then 8 % rich: that comes out.
+            loads(rig, whileLoading(false, 1.0), 10);
+            assertEquals(old, rig.rear(2, 2), 0);
+            loads(rig, whileLoading(false, 0.90), 20);
+            assertTrue(rig.rear(2, 2) < old * 0.97, old + " " + rig.rear(2, 2));
         });
     }
 
@@ -2875,7 +3111,10 @@ class VeAutotuneLivePaneTest {
         });
     }
 
-    /** [tag:ve_trim_load] A restart while Start reads the trims or live tuning runs: read once that is over. */
+    /**
+     * [tag:ve_trim_load] A restart while Start reads the trims or live tuning runs: read once that is over. Neither
+     * goes on ([tag:ve_ecu_restart]).
+     */
     @Test
     void theReadAfterARestartWaitsForStartAndLiveTuning() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
@@ -2890,15 +3129,21 @@ class VeAutotuneLivePaneTest {
             rig.frames(up(idle, 5), 3);
             assertEquals(0, reads(from(rig, from)), "Start's own read is out");
             rig.ecu.heldStartRead.accept(VeApplySequenceTest.FakeEcu.copy(rig.ecu.trims));
-            assertTrue(rig.pane.liveActive(), rig.notes.toString());
-            rig.frames(up(idle, 8), 10);
-            rig.frames(up(idle, 2), 10);
-            assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
-            assertEquals(0, reads(from(rig, from)), "live tuning runs: " + from(rig, from));
-            rig.pane.start.doClick();
             assertFalse(rig.pane.liveActive());
-            rig.frames(up(idle, 20), 10);
-            assertEquals(1, reads(from(rig, from)), "after Stop, once: " + from(rig, from));
+            assertEquals(java.util.Collections.singletonList(VeAutotunePane.OLD_TUNE), rig.notes);
+            rig.frames(up(idle, 8), 10);
+            assertEquals(1, reads(from(rig, from)), "after Start gave up, once: " + from(rig, from));
+
+            rig.reconnect();
+            rig.frames(up(idle, 20), 1);
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            from = rig.events.size();
+            rig.frames(up(idle, 21), 5);
+            assertEquals(0, reads(from(rig, from)), "live tuning runs: " + from(rig, from));
+            rig.frames(up(idle, 2), 10);
+            assertFalse(rig.pane.liveActive(), rig.pane.liveState.getText());
+            assertEquals(1, reads(from(rig, from)), "after its end, once: " + from(rig, from));
             assertFalse(rig.pane.whatStartDoesText().contains(VeLiveWindow.TRIMS_UNREAD));
         });
     }
@@ -2957,14 +3202,15 @@ class VeAutotuneLivePaneTest {
 
     /**
      * [tag:ve_trim_load] Trims read before the ECU restarted on the same link do not prove its new load: with the engine
-     * stopped nothing is read and nothing written, however the restart shows. A kept rich cell waits in the session.
+     * stopped nothing is read and nothing written, however the restart shows. Nothing goes on on that link
+     * ([tag:ve_ecu_restart]); on the next one a kept rich cell waits in the session.
      */
     @Test
     void trimsReadBeforeARestartOnTheSameLinkDoNotProveTheNewLoad() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             double[][][] zeros = {trims(0), trims(0)};
             for (boolean learns : new boolean[]{true, false}) {
-                // The uptime goes down: the session goes on.
+                // The uptime goes down.
                 Rig rig = trimRig(learns, new double[][][]{trims(-0.10), trims(-0.10)});
                 VeAutotuneTestModel.collect(rig.pane, VeAutotuneTestModel.rescueFrame(3000, 70, 0.90, 0.90),
                     VeAutotuneTestModel.FULL_FRAMES);
@@ -2974,10 +3220,12 @@ class VeAutotuneLivePaneTest {
                 assertTrue(rig.pane.liveActive(), rig.notes.toString());
                 rig.ecu.readWorks = false;
                 rig.frames(up(idling(), 103), 0.5);
-                restartsWithZeros(rig, up(boot(), 2), "uptime, learns " + learns);
-                assertTrue(rig.pane.liveActive());
+                rig.ecu.trims = VeApplySequenceTest.FakeEcu.copy(zeros);
+                rig.ecu.readWorks = true;
+                rig.frames(up(boot(), 2), 0.3);
+                waitsOnTheNextLink(rig, up(boot(), 3), "uptime, learns " + learns);
 
-                // The load was fine at Start and timed out now: the session ends, and the next Start waits as well.
+                // The load was fine at Start and timed out now.
                 Rig noticed = trimRig(learns, new double[][][]{trims(-0.10), trims(-0.10)});
                 VeAutotuneTestModel.collect(noticed.pane, VeAutotuneTestModel.rescueFrame(3000, 70, 0.90, 0.90),
                     VeAutotuneTestModel.FULL_FRAMES);
@@ -2991,11 +3239,7 @@ class VeAutotuneLivePaneTest {
                 noticed.ecu.trims = VeApplySequenceTest.FakeEcu.copy(zeros);
                 noticed.ecu.readWorks = true;
                 noticed.frames(boot(), 0.3);
-                assertFalse(noticed.pane.liveActive());
-                assertEquals(VeLtftTrims.Load.UNPROVEN, noticed.pane.trimLoad(zeros));
-                noticed.pane.start.doClick();
-                assertTrue(noticed.pane.liveActive(), noticed.notes.toString());
-                restartsWithZeros(noticed, boot(), "noticed, learns " + learns);
+                waitsOnTheNextLink(noticed, boot(), "noticed, learns " + learns);
 
                 // A load that is pending again, seen outside a session.
                 Rig pending = trimRig(learns, new double[][][]{trims(-0.10), trims(-0.10)});
@@ -3012,13 +3256,23 @@ class VeAutotuneLivePaneTest {
                 pending.frames(boot(), 0.1);
                 // What Start does is worked out from the trims read before.
                 assertTrue(pending.pane.whatStartDoesText().contains(VeLiveWindow.TRIMS_UNREAD));
-                assertEquals(VeLtftTrims.Load.UNPROVEN, pending.pane.trimLoad(zeros));
                 pending.ecu.trims = VeApplySequenceTest.FakeEcu.copy(zeros);
-                pending.pane.start.doClick();
-                assertTrue(pending.pane.liveActive(), pending.notes.toString());
-                restartsWithZeros(pending, boot(), "pending, learns " + learns);
+                waitsOnTheNextLink(pending, boot(), "pending, learns " + learns);
             }
         });
+    }
+
+    /** The ECU restarted: nothing on that link, and a session on the next one waits for the engine to run. */
+    private static void waitsOnTheNextLink(Rig rig, Map<String, Double> boot, String what) {
+        double[][][] zeros = {trims(0), trims(0)};
+        assertFalse(rig.pane.liveActive(), what);
+        assertEquals(VeLtftTrims.Load.UNPROVEN, rig.pane.trimLoad(zeros), what);
+        rig.refusesOldTune();
+        rig.reconnect();
+        rig.frames(boot, 0.3);
+        rig.pane.start.doClick();
+        assertTrue(rig.pane.liveActive(), what + rig.notes);
+        restartsWithZeros(rig, boot, what);
     }
 
     /** 10 s with the engine stopped and trims that read zero: no read, no write, and the load is not proven. */
@@ -3067,13 +3321,11 @@ class VeAutotuneLivePaneTest {
             assertEquals(VeLtftTrims.Load.PENDING, rig.pane.trimLoad(zeros));
             assertEquals(new ArrayList<String>(), from(rig, from));
             assertEquals(before, rig.rear(2, 2), 0);
-            // The new link's own frames: its ECU restarted and has not run, which ends the session. The next one waits.
+            // The new link's own frames: its ECU restarted and has not run. The session, whose VE it holds, waits.
             rig.pane.refresh();
             rig.frames(boot(), 0.3);
-            assertFalse(rig.pane.liveActive());
+            assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
             assertEquals(VeLtftTrims.Load.UNPROVEN, rig.pane.trimLoad(zeros));
-            rig.pane.start.doClick();
-            assertTrue(rig.pane.liveActive(), rig.notes.toString());
             restartsWithZeros(rig, boot(), "the new link");
             assertEquals(before, rig.rear(2, 2), 0);
         });

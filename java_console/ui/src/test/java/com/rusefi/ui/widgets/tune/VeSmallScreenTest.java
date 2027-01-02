@@ -366,8 +366,12 @@ class VeSmallScreenTest {
         }
         for (String sentence : new String[]{VeAutotunePane.NO_WIDEBAND, VeAutotunePane.STOP_ENGINE,
             VeAutotunePane.NOT_CONNECTED, "paused: see the message below", "trims moved: start the engine",
-            "not learned: this table cannot be learned now", "moving the learned trims did not finish"}) {
+            "moving the learned trims did not finish"}) {
             lines.add(new VeStatus.Line(VeStatus.Level.ACTION, sentence));
+        }
+        for (VeRejectReason stop : new VeRejectReason[]{VeRejectReason.BANK_MISMATCH, VeRejectReason.CHANNELS_UNMATCHED,
+            VeRejectReason.UNITS_MISMATCH}) {
+            lines.add(new VeStatus.Line(VeStatus.Level.ACTION, VeAutotunePane.notLearned(stop)));
         }
         for (String sentence : PROBLEMS) {
             lines.add(new VeStatus.Line(VeStatus.Level.DANGER, sentence));

@@ -36,6 +36,32 @@ final class VeApplySequence {
         @Nullable
         Object connection();
 
+        /**
+         * [tag:ve_trim_debt_ecu] Who the connected ECU is, the same on every connection, with any tune and after a
+         * firmware update; {@link VeTrimDebts#UNNAMED} when it tells none, null until it told.
+         */
+        @Nullable
+        default String id() {
+            return VeTrimDebts.UNNAMED;
+        }
+
+        /**
+         * [tag:ve_same_run] The restarts the ECU showed on its connections so far: what was read or asked for at
+         * another count is of a power-up before. It also rises with every live frame that says the stored trims still
+         * load.
+         */
+        default int restarts() {
+            return 0;
+        }
+
+        /**
+         * [tag:ve_ecu_restart] A restart was proven on this connection: what the console knows of the ECU's tune is
+         * old, and nothing may be written by it.
+         */
+        default boolean oldTune() {
+            return false;
+        }
+
         /** Edits wait for Write in Tuning. */
         boolean manualWrite();
 
@@ -67,10 +93,16 @@ final class VeApplySequence {
             return VeLtftTrims.Load.LOADED;
         }
 
-        /** Sends the reset command; false when the ECU did not answer. */
+        /**
+         * Sends the reset command once; false when the ECU did not answer, or when this run of it ended before the
+         * command was sent or its answer was in ([tag:ve_same_run]).
+         */
         void resetTrims(Consumer<Boolean> result);
 
-        /** Asks the ECU to save the trims to flash; false when it did not take the command. */
+        /**
+         * Asks the ECU once to save the trims to flash; false when it did not take the command, or as above. True means
+         * that the command arrived, not that the flash was written.
+         */
         void saveTrims(Consumer<Boolean> result);
 
         /**
@@ -97,8 +129,8 @@ final class VeApplySequence {
          * [tag:ve_lean_rescue] Writes the bytes of {@code cell} at its offset on its page of the ECU's RAM, in one
          * request on the link, sent once; false when the ECU did not acknowledge it. Whether the ECU holds it, a read
          * decides.
-         * @param stillWanted asked on the link's thread right before the request goes out: when false by then, nothing
-         *                    is sent and the answer is null
+         * @param stillWanted asked on the link's thread right before the request goes out: when false by then, or when
+         *                    the console may not write any more, nothing is sent and the answer is null
          */
         default void zeroTrimCell(VeLtftTrims.ZeroCell cell, java.util.function.BooleanSupplier stillWanted,
                                   Consumer<Boolean> result) {
@@ -111,7 +143,7 @@ final class VeApplySequence {
          * as the request gets the link: no value changes, and the ECU's tuning detector starts its 20 s anew. Nothing
          * goes through Tuning: no edit, no undo step, no upload, and the console's copy of the RAM stays as it is.
          * @param stillWanted asked on the link's thread right before the request goes out
-         * @param result what the ECU said to it; null when nothing was sent
+         * @param result what the ECU said to it; null when nothing was sent, or when that run of the ECU is over
          */
         default void keepArmed(int offset, byte[] bytes, java.util.function.BooleanSupplier stillWanted,
                                Consumer<VeKeepArmed.Answer> result) {
@@ -159,7 +191,14 @@ final class VeApplySequence {
     static final String UNDO_OLD_VE = "Undo in Tuning brings the old VE back, but not the cleared trims.";
     static final String BURNED = "Burned. The new VE is kept.";
     static final String UNDONE = "Most cells Apply changes hold their value from before it again, after an Undo in "
-        + "Tuning, so the ECU runs about as before this Apply. Redo in Tuning, or apply again, to bring the changes back.";
+        + "Tuning, so the ECU runs about as before this Apply. Redo in Tuning, or apply again, to bring the changes "
+        + "back.";
+    /** [tag:ve_ecu_restart] A restart took the changes: the next connection has no Redo, and their cells no data. */
+    static final String LOST = "The ECU restarted and lost the changes of this Apply, because they were not burned. "
+        + "Collect data again, then press " + VeApplyWindow.APPLY + ".";
+    /** The same where no restart was seen before the next connection: true for an Undo and for a restart. */
+    static final String OLD_AGAIN = "Most cells of this Apply hold their value from before it again, so the ECU runs "
+        + "about as before. To bring the changes back, collect data again, then press " + VeApplyWindow.APPLY + ".";
     static final String MANUAL = "Moving the learned trims needs automatic writes. Switch Tuning to automatic write "
         + "mode (the write mode button in Tuning's toolbar)";
 
@@ -174,6 +213,8 @@ final class VeApplySequence {
     private final boolean overwrite;
     @Nullable
     private final Object connection;
+    /** {@link Ecu#restarts} when it began: after another one the ECU runs its burned VE and its stored trims. */
+    private final int restarts;
     /** The undo step the writes share. */
     private final Object group = new Object();
     private Phase phase = Phase.SENDING;
@@ -200,6 +241,7 @@ final class VeApplySequence {
         cells = plain.learnedCells();
         overwrite = false;
         connection = ecu.connection();
+        restarts = ecu.restarts();
     }
 
     /** Said after a move that applied no data, before the Undo sentence; null for none. */
@@ -232,6 +274,7 @@ final class VeApplySequence {
         this.cells = cells;
         this.overwrite = overwrite;
         connection = ecu.connection();
+        restarts = ecu.restarts();
     }
 
     /** Why a move does not run with the engine running, in the order of the steps. */
@@ -297,10 +340,20 @@ final class VeApplySequence {
     boolean tuneChanged(@Nullable ConfigurationImage working) {
         String was = message;
         if (move == null && phase == Phase.APPLIED) {
-            message = plain.mostlyOld(working) ? UNDONE : message.equals(UNDONE) && wrote(working)
+            message = plain.mostlyOld(working) ? oldAgain() : saysOld() && wrote(working)
                 ? steps > 0 ? BURNED : applied() : message;
         }
         return !message.equals(was);
+    }
+
+    private boolean saysOld() {
+        return message.equals(UNDONE) || message.equals(LOST) || message.equals(OLD_AGAIN);
+    }
+
+    /** What took the changes back. On the connection of the Apply only Tuning does; the next one has the ECU's tune. */
+    private String oldAgain() {
+        return connection == ecu.connection() ? UNDONE
+            : message.equals(LOST) || !saysOld() && steps == 0 && ecu.restarts() != restarts ? LOST : OLD_AGAIN;
     }
 
     /** Tuning burned this image: the VE of an Apply without trims is kept. Moves leave the Burn to the record. */
@@ -308,6 +361,14 @@ final class VeApplySequence {
         if (move == null && phase == Phase.APPLIED) {
             steps = wrote(image) ? 1 : 0;
             message = steps > 0 ? BURNED : message;
+        }
+    }
+
+    /** [tag:ve_ecu_restart] The Burn told last may be one of an ECU that had restarted. */
+    void burnLost() {
+        if (move == null && phase == Phase.APPLIED && steps > 0) {
+            steps = 0;
+            message = applied();
         }
     }
 
@@ -372,9 +433,18 @@ final class VeApplySequence {
             TuningToolbarWidget.BURN);
     }
 
-    private VeTrimMove.Facts facts(VeTrimMove.Ve ve, VeTrimMove.Trims trims, boolean afterClear) {
+    private boolean linked() {
         Object current = ecu.connection();
-        return new VeTrimMove.Facts(current != null && current == connection, ecu.engineStopped(), !ecu.manualWrite(),
+        return current != null && current == connection;
+    }
+
+    /** [tag:ve_same_run] The ECU restarted on the link the move began on. */
+    private boolean restarted() {
+        return linked() && ecu.restarts() != restarts;
+    }
+
+    private VeTrimMove.Facts facts(VeTrimMove.Ve ve, VeTrimMove.Trims trims, boolean afterClear) {
+        return new VeTrimMove.Facts(linked() && !restarted(), ecu.engineStopped(), !ecu.manualWrite(),
             steps < VeTrimMove.MAX_STEPS && lastTick <= deadline, ve, trims, overwrite, afterClear);
     }
 
@@ -438,7 +508,9 @@ final class VeApplySequence {
                     if (ok) {
                         read(true);
                     } else {
-                        stop(VeTrimMove.Action.STOP_LINK, "The ECU did not answer the command that clears the trims");
+                        // Not sent, or not heard, because the link or the ECU is not the same any more: said as that.
+                        stop(VeTrimMove.Action.STOP_LINK, linked() && !restarted()
+                            ? "The ECU did not answer the command that clears the trims" : null);
                     }
                 });
                 return;
@@ -468,7 +540,8 @@ final class VeApplySequence {
         String cause;
         switch (action) {
             case STOP_LINK:
-                cause = detail != null ? detail : "The connection to the ECU was lost or changed";
+                cause = detail != null ? detail : restarted() ? "The ECU restarted"
+                    : "The connection to the ECU was lost or changed";
                 break;
             case STOP_RUNNING:
                 cause = "The engine is running, or there is no fresh live data (the ignition may be off)";
@@ -493,7 +566,8 @@ final class VeApplySequence {
 
     /** Which VE the ECU runs, whether the trims count on top, and whether that is rich, right or lean. */
     private String state() {
-        byte[][] ve = move.ve(ecu.ram());
+        // After a restart the console's copy of the RAM is the one from before it.
+        byte[][] ve = restarted() ? null : move.ve(ecu.ram());
         if (ve == null) {
             return "It is not known which VE the ECU runs now.";
         }
@@ -562,7 +636,9 @@ final class VeApplySequence {
         if (action == VeTrimMove.Action.STOP_MANUAL) {
             return MANUAL + ", keep the engine stopped and " + again + " to finish.";
         }
-        return "Keep the engine stopped and " + again + " to finish.";
+        // [tag:ve_ecu_restart] Until then the press does nothing.
+        return (ecu.oldTune() ? "Once the ECU is connected again, keep" : "Keep") + " the engine stopped and " + again
+            + " to finish.";
     }
 
     private void fail(String text) {

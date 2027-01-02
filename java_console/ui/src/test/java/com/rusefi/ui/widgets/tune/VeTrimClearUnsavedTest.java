@@ -1,5 +1,6 @@
 package com.rusefi.ui.widgets.tune;
 
+import com.opensr5.ConfigurationImage;
 import com.rusefi.ini.reader.IniParsingException;
 import org.junit.jupiter.api.Test;
 
@@ -475,7 +476,8 @@ class VeTrimClearUnsavedTest {
 
     /**
      * The ECU restarts between the zeros and the save. While it loads its stored trims a save would wipe them: none goes
-     * out. Then the old trims are back, on the VE from before: there is nothing to save and nothing to say.
+     * out. Then the old trims are back, on the VE from before: there is nothing to save and nothing to say. The session
+     * goes on, so the lean cylinder has them cleared once more, and that is saved.
      */
     @Test
     void afterARestartNothingIsSavedOverTheStoredTrims() throws Exception, IniParsingException {
@@ -493,11 +495,18 @@ class VeTrimClearUnsavedTest {
             ecu.trims = VeApplySequenceTest.FakeEcu.copy(stored);
             ride.channels.put(VeLtftTrims.LOAD_PENDING, 0.0);
             ecu.load = VeLtftTrims.Load.LOADED;
-            ride.hold(ROW, COL, 5);
+            ride.hold(ROW, COL, 0.5);
             assertEquals(0, ecu.saves, "nothing to save");
             assertEquals("", note(ride));
             assertEquals(1, ride.lambda(REAR, ROW, NEXT), 0.01);
             assertTrue(ride.rig.pane.detailsText().contains("; not saved before the ECU restarted ("));
+            assertTrue(ride.rig.pane.liveActive());
+            int cleared = ecu.trimWrites.size();
+            ride.hold(ROW, COL, 5);
+            assertTrue(ecu.trimWrites.size() > cleared);
+            assertEquals(1, ecu.saves);
+            assertEquals("save", ecu.log.get(ecu.log.size() - 1));
+            assertEquals(1, ride.lambda(REAR, ROW, COL), 0.01, "no longer lean");
         });
     }
 
@@ -529,6 +538,103 @@ class VeTrimClearUnsavedTest {
         assertEquals(1, ride.burns);
         ride.keyCycle();
         ride.rig.ecu.saveAnswers = true;
+    }
+
+    /** Another ECU with the same firmware on the link, with another VE and no trims, its engine stopped. */
+    private static void anotherEcu(VeTrimRide ride) {
+        ConfigurationImage tune = VeAutotuneTestModel.suspendSettings(VeAutotuneTestModel.ltftCorrecting(
+            VeAutotuneTestModel.image(true)), true, true, false, 0, false);
+        tune.getByteBuffer(18, 2).putShort((short) 470);
+        onTheLink(ride, "b", tune, new double[][][]{trims(0), trims(0)});
+    }
+
+    private static void onTheLink(VeTrimRide ride, String id, ConfigurationImage tune, double[][][] trims) {
+        VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+        ride.linkLost();
+        ecu.id = id;
+        ecu.ram = tune.clone();
+        ecu.working = tune.clone();
+        ecu.trims = VeApplySequenceTest.FakeEcu.copy(trims);
+        ecu.connection = new Object();
+        ride.rig.link();
+        ride.rig.context.fireConfigImageChanged(ecu.working);
+        ride.rig.pane.refresh();
+        ride.engineStops();
+    }
+
+    /**
+     * [tag:ve_trim_debt_ecu] The link is lost in the middle of the clear, and another bike with the same firmware is on
+     * the next one: it has no trims either, which says nothing about the first one's.
+     */
+    @Test
+    void theOwedSaveIsNotSentToAnotherEcu() throws Exception, IniParsingException {
+        on(ride -> {
+            until(ride, VeTrimClear.Step.WRITING, 5);
+            ConfigurationImage tune = ride.rig.ecu.ram.clone();
+            double[][][] cleared = VeApplySequenceTest.FakeEcu.copy(ride.rig.ecu.trims);
+            anotherEcu(ride);
+            assertEquals(0, ride.rig.ecu.saves);
+            assertEquals("", note(ride));
+            onTheLink(ride, "a", tune, cleared);
+            assertEquals(1, ride.rig.ecu.saves, "back with its zeros");
+        }, VeTrimRide.With.NAMED);
+    }
+
+    /** [tag:ve_trim_debt_ecu] The first bike's flash still holds the VE its old trims are right on. */
+    @Test
+    void aBurnOnAnotherBikeIsNoneOnTheFirst() throws Exception, IniParsingException {
+        on(ride -> {
+            until(ride, VeTrimClear.Step.WRITING, 5);
+            ConfigurationImage flash = ride.flash;
+            anotherEcu(ride);
+            ride.rig.pane.burn.doClick();
+            assertEquals(1, ride.burns);
+            onTheLink(ride, "a", flash, ride.flashTrims);
+            ride.hold(ROW, COL, 2);
+            assertEquals("", note(ride));
+        }, VeTrimRide.With.NAMED);
+    }
+
+    /**
+     * [tag:ve_trim_debt_ecu] The link is lost while Stop's burn waits for the save, and the ECU tells who it is some
+     * time after the next one came: both go out then, the save first.
+     */
+    @Test
+    void aBurnThatWaitsForTheEcusNameStillComesAfterTheSave() throws Exception, IniParsingException {
+        on(ride -> {
+            ride.rig.ecu.saveAnswers = false;
+            until(ride, VeTrimClear.Step.CHECKING, 9);
+            ride.hold(ROW, COL, 2);
+            tunesTheNeighbour(ride);
+            ride.stop();
+            assertEquals(0, ride.burns);
+            ConfigurationImage tune = ride.rig.ecu.ram.clone();
+            double[][][] cleared = VeApplySequenceTest.FakeEcu.copy(ride.rig.ecu.trims);
+            ride.rig.ecu.saveAnswers = true;
+            ride.rig.ecu.log.clear();
+            onTheLink(ride, null, tune, cleared);
+            assertEquals(new ArrayList<>(), savesAndBurns(ride));
+            ride.rig.ecu.id = "a";
+            ride.hold(ROW, COL, 1);
+            assertEquals(Arrays.asList("save", "burn"), savesAndBurns(ride));
+        }, VeTrimRide.With.NAMED);
+    }
+
+    /** [tag:ve_trim_debt_ecu] The trims read from another bike do not end what the tab says about the first one's. */
+    @Test
+    void theNoteOfTrimsThatCameBackStaysWithItsEcu() throws Exception, IniParsingException {
+        on(ride -> {
+            comeBackOnABurnedVe(ride);
+            ride.hold(ROW, COL, 2);
+            assertEquals(CLEARED_AT_START, note(ride));
+            ConfigurationImage tune = ride.rig.ecu.ram.clone();
+            double[][][] old = VeApplySequenceTest.FakeEcu.copy(ride.rig.ecu.trims);
+            anotherEcu(ride);
+            assertEquals("", note(ride));
+            onTheLink(ride, "a", tune, old);
+            assertEquals(1 / (1 + TRIM), ride.lambda(REAR, ROW, NEXT), 0.01, "still lean");
+            assertEquals(CLEARED_AT_START, note(ride));
+        }, VeTrimRide.With.NAMED);
     }
 
     /**
@@ -897,6 +1003,27 @@ class VeTrimClearUnsavedTest {
                     assertRightAfterAKeyCycle(ride, "link lost while the burn waits: ");
                 }
             });
+        }
+    }
+
+    /** [tag:ve_trim_debt_ecu] The same wait, and another bike with a copy of the tune comes on the next link. */
+    @Test
+    void aBurnThatWaitsIsNotSentToAnotherEcu() throws Exception, IniParsingException {
+        for (String next : new String[]{"a", "b"}) {
+            on(ride -> {
+                VeApplySequenceTest.FakeEcu ecu = ride.rig.ecu;
+                ecu.saveAnswers = false;
+                until(ride, VeTrimClear.Step.CHECKING, 9);
+                ride.hold(ROW, COL, 2);
+                tunesTheNeighbour(ride);
+                ride.stop();
+                ride.hold(ROW, COL, 1);
+                int saves = ecu.saves;
+                onTheLink(ride, next, ecu.ram.clone(), VeApplySequenceTest.FakeEcu.copy(ecu.trims));
+                ride.hold(ROW, COL, 10);
+                assertEquals(next.equals("a") ? 1 : 0, ride.burns, next);
+                assertEquals(next.equals("a"), ecu.saves > saves, next);
+            }, VeTrimRide.With.NAMED);
         }
     }
 

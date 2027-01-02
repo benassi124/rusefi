@@ -132,6 +132,30 @@ class VeApplySequenceTest {
             return connection;
         }
 
+        /** [tag:ve_same_run] The restarts the ECU showed on its links so far. */
+        int restarts;
+
+        @Override
+        public int restarts() {
+            return restarts;
+        }
+
+        /** [tag:ve_trim_debt_ecu] Who the ECU says it is: "" for one that tells none, null until it told. */
+        String id = "";
+
+        @Override
+        public String id() {
+            return id;
+        }
+
+        /** [tag:ve_ecu_restart] The live data proved a restart on the link there is: what the console read is old. */
+        boolean oldTune;
+
+        @Override
+        public boolean oldTune() {
+            return oldTune;
+        }
+
         @Override
         public boolean manualWrite() {
             return manual;
@@ -238,6 +262,8 @@ class VeApplySequenceTest {
         boolean holdTrimWrites;
         /** The trim cell writes waiting on the link, oldest first. */
         final List<Runnable> heldTrimWrites = new ArrayList<>();
+        /** Who waits for the answer to the newest trim cell write. */
+        Consumer<Boolean> lastZero;
         /** Trim cell writes held back on the link, as not wanted any more when their turn came. */
         int trimWritesHeldBack;
         /** The ECU answers a trim cell write; when not, nothing ever answers it. */
@@ -251,6 +277,7 @@ class VeApplySequenceTest {
         @Override
         public void zeroTrimCell(VeLtftTrims.ZeroCell cell, java.util.function.BooleanSupplier stillWanted,
                                  Consumer<Boolean> result) {
+            lastZero = result;
             Runnable notSent = () -> {
                 trimWritesHeldBack++;
                 result.accept(null);
@@ -272,8 +299,10 @@ class VeApplySequenceTest {
                     result.accept(trimWritesAnswer && connection != null);
                 }
             };
+            // [tag:ve_same_run] As the console's link does: nothing planned before a restart goes out after it.
+            int run = restarts;
             Runnable job = () -> {
-                if (stillWanted.getAsBoolean()) {
+                if (run == restarts && stillWanted.getAsBoolean()) {
                     reaches.run();
                 } else {
                     notSent.run();
@@ -715,7 +744,9 @@ class VeApplySequenceTest {
         ConfigurationImage redo = ecu.working;
         ecu.undoTo(image);
         assertTrue(sequence.tuneChanged(ecu.working));
-        assertEquals(VeApplySequence.UNDONE, sequence.message());
+        assertEquals("Most cells Apply changes hold their value from before it again, after an Undo in Tuning, so the "
+            + "ECU runs about as before this Apply. Redo in Tuning, or apply again, to bring the changes back.",
+            sequence.message());
         ecu.undoTo(redo);
         assertTrue(sequence.tuneChanged(ecu.working));
         assertEquals(applied, sequence.message());
@@ -736,6 +767,47 @@ class VeApplySequenceTest {
         ecu.undoTo(redo);
         sequence.tuneChanged(ecu.working);
         assertEquals(applied, sequence.message());
+        // [tag:ve_ecu_restart] The Burn was one of an ECU that had restarted.
+        sequence.burned(ecu.working);
+        assertEquals(VeApplySequence.BURNED, sequence.message());
+        sequence.burnLost();
+        assertEquals(applied, sequence.message());
+    }
+
+    /** [tag:ve_ecu_restart] The old VE on another connection: Redo is empty there, so nothing sends the tuner to it. */
+    @Test
+    void theOldVeOnTheNextConnectionIsNoUndo() {
+        for (String after : new String[]{"restart", "link", "Undo", "Burn"}) {
+            FakeEcu ecu = new FakeEcu(image, null);
+            VeApplySequence sequence = new VeApplySequence(plan(null, 1.03 / 1.06), ecu);
+            sequence.start(0);
+            String applied = sequence.message();
+            ConfigurationImage changed = ecu.working;
+            if (after.equals("Undo")) {
+                ecu.undoTo(image);
+                sequence.tuneChanged(ecu.working);
+                assertEquals(VeApplySequence.UNDONE, sequence.message());
+            } else if (after.equals("Burn")) {
+                sequence.burned(ecu.working);
+            }
+            if (!after.equals("link")) {
+                ecu.restarts++;
+            }
+            ecu.connection = new Object();
+            ecu.undoTo(image);
+            assertTrue(sequence.tuneChanged(ecu.working), after);
+            assertEquals(after.equals("restart") ? VeApplySequence.LOST : VeApplySequence.OLD_AGAIN, sequence.message(),
+                after);
+            ecu.restarts++;
+            assertFalse(sequence.tuneChanged(ecu.working), "it stays");
+            ecu.undoTo(changed);
+            assertTrue(sequence.tuneChanged(ecu.working));
+            assertEquals(after.equals("Burn") ? VeApplySequence.BURNED : applied, sequence.message(), after);
+        }
+        assertEquals("The ECU restarted and lost the changes of this Apply, because they were not burned. Collect data "
+            + "again, then press Apply to ECU.", VeApplySequence.LOST);
+        assertEquals("Most cells of this Apply hold their value from before it again, so the ECU runs about as before. "
+            + "To bring the changes back, collect data again, then press Apply to ECU.", VeApplySequence.OLD_AGAIN);
     }
 
     /** An upload that does not land within the answer time says so, and that Undo in Tuning cancels the Apply. */
@@ -940,6 +1012,78 @@ class VeApplySequenceTest {
         assertEquals(0, ecu.resets);
         assertTrue(sequence.message().startsWith("The connection to the ECU was lost or changed"), sequence.message());
         assertTrue(sequence.message().contains("it is not known whether the learned trims still count"));
+    }
+
+    /** [tag:ve_same_run] The ECU restarts on a link that outlives it: it runs its burned VE, not the console's copy. */
+    @Test
+    void aRestartOfTheEcuDuringAMove() {
+        FakeEcu ecu = new FakeEcu(image, FakeEcu.copy(TRIMS));
+        ecu.upload = false;
+        VeApplySequence sequence = move(ecu, TRIMS, false);
+        assertEquals(1, ecu.edits, "the in-between VE is on its way");
+        ecu.restarts++;
+        ecu.write();
+        sequence.tick(1);
+        assertEquals(FAILED, sequence.phase());
+        assertEquals(0, ecu.resets, "the burned VE may need its trims");
+        assertEquals("The ECU restarted, so moving the learned trims stopped. It is not known which VE the ECU runs "
+            + "now. Keep the engine stopped and press Apply to ECU again to finish.", sequence.message());
+    }
+
+    /** [tag:ve_ecu_restart] After a proven restart the press does nothing until the link was opened again. */
+    @Test
+    void aProvenRestartDuringAMoveSaysToConnectFirst() {
+        for (boolean live : new boolean[]{true, false}) {
+            FakeEcu ecu = new FakeEcu(image, FakeEcu.copy(TRIMS));
+            ecu.upload = false;
+            VeApplySequence sequence = new VeApplySequence(movePlan(TRIMS), 0, live, false, ecu);
+            sequence.start(0);
+            ecu.restarts++;
+            ecu.oldTune = true;
+            sequence.tick(1);
+            assertEquals(FAILED, sequence.phase());
+            assertEquals("The ECU restarted, so moving the learned trims stopped. It is not known which VE the ECU "
+                + "runs now. Once the ECU is connected again, keep the engine stopped and press "
+                + (live ? "Start live tuning" : "Apply to ECU") + " again to finish.", sequence.message());
+        }
+    }
+
+    /** [tag:ve_same_run] The clear gets no OK because the ECU restarted before its turn: no word of a silent ECU. */
+    @Test
+    void aRestartOfTheEcuBeforeTheClearGoesOut() {
+        FakeEcu ecu = new FakeEcu(image, FakeEcu.copy(TRIMS)) {
+            @Override
+            public void resetTrims(Consumer<Boolean> result) {
+                restarts++;
+                result.accept(false);
+            }
+        };
+        VeApplySequence sequence = move(ecu, TRIMS, false);
+        assertEquals(FAILED, sequence.phase());
+        assertTrue(sequence.message().startsWith("The ECU restarted, so moving the learned trims stopped. It is not "
+            + "known which VE the ECU runs now."), sequence.message());
+
+        // The same on a link that is lost: the ECU was not asked.
+        FakeEcu gone = new FakeEcu(image, FakeEcu.copy(TRIMS)) {
+            @Override
+            public void resetTrims(Consumer<Boolean> result) {
+                connection = null;
+                result.accept(false);
+            }
+        };
+        sequence = move(gone, TRIMS, false);
+        assertTrue(sequence.message().startsWith("The connection to the ECU was lost or changed"), sequence.message());
+
+        // On the same run of the ECU the command was refused or not heard: said as before.
+        FakeEcu silent = new FakeEcu(image, FakeEcu.copy(TRIMS)) {
+            @Override
+            public void resetTrims(Consumer<Boolean> result) {
+                result.accept(false);
+            }
+        };
+        sequence = move(silent, TRIMS, false);
+        assertTrue(sequence.message().startsWith("The ECU did not answer the command that clears the trims, so moving "
+            + "the learned trims stopped. The ECU runs the in-between VE"), sequence.message());
     }
 
     @Test

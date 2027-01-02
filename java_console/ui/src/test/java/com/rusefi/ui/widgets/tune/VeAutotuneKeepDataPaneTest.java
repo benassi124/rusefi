@@ -1297,7 +1297,10 @@ class VeAutotuneKeepDataPaneTest {
         return bytes;
     }
 
-    /** Move trims, then live tuning that wrote a while and stopped because the ECU restarted. */
+    /**
+     * Move trims, then live tuning that wrote a while and stopped because the ECU restarted; it is back on a new
+     * connection ([tag:ve_ecu_restart]).
+     */
     private static Rig restarted(double[][][] trimsAfterRestart) {
         return restarted(new Node(), trimsAfterRestart);
     }
@@ -1316,31 +1319,41 @@ class VeAutotuneKeepDataPaneTest {
         lean.remove("ve2value");
         rig.frames(lean, 6);
         assertTrue(rig.rear(1, 1) > 52.0, "live wrote");
+        restarts(rig, lean, trimsAfterRestart);
+        return rig;
+    }
+
+    /** The ECU loads its stored trims again, which ends live tuning, and the console reads its tune once more. */
+    private static void restarts(Rig rig, Map<String, Double> running, double[][][] trimsAfterRestart) {
+        running.put(VeLtftTrims.LOAD_PENDING, 0.0);
+        rig.frames(running, 0.1);
+        assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
         rig.ecu.trims = trimsAfterRestart;
         Map<String, Double> loading = frame(METRIC, 900, 30, 1.0, 1.0);
         loading.put("TPSValue", 2.0);
         loading.put(VeLtftTrims.LOAD_PENDING, 1.0);
         rig.frames(loading, 0.3);
         assertFalse(rig.pane.liveActive());
-        return rig;
+        rig.reconnect();
+        rig.frames(loading, 0.3);
+        loading.put(VeLtftTrims.LOAD_PENDING, 0.0);
+        rig.frames(loading, 0.3);
     }
 
     /**
-     * The moved trims came back after a restart: they are not the trims of Start (cleared), so neither VE the session
-     * knows is sure to give the fuel of Start, and Restore writes nothing. The record clears them on a reconnect.
+     * [tag:ve_restore_after_move] The moved trims came back after a restart, on top of a VE that holds them: Restore
+     * writes the VE that gives the fuel of Start with them.
      */
     @Test
-    void restoreAfterTheMovedTrimsCameBackWritesNothing() throws Exception {
+    void restoreAfterTheMovedTrimsCameBackCountsThemOnce() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             Rig rig = restarted(VeApplySequenceTest.FakeEcu.copy(TRIMS));
             int edits = rig.ecu.edits;
-            double now = rig.rear(1, 1);
             rig.pane.restore.doClick();
-            assertEquals(edits, rig.ecu.edits);
-            assertEquals(now, rig.rear(1, 1), 1e-9);
+            assertEquals(edits + 1, rig.ecu.edits);
+            assertEquals(50, rig.rear(1, 1), 1e-9, "52 at Start, without the trim of 4 %");
             String text = rig.pane.liveState.getText();
-            assertTrue(text.contains("Nothing was written: the ECU's learned trims are not the ones it had at Start"),
-                text);
+            assertTrue(text.contains("The ECU holds the learned trims again that were moved into the VE"), text);
         });
     }
 
@@ -1356,7 +1369,10 @@ class VeAutotuneKeepDataPaneTest {
             rig.pane.refresh();
             rig.stopped();
             assertEquals(50.0, rig.rear(1, 1), 1e-9);
-            // Without a Restore to the trim-free VE the record stays until a check settles it; what follows holds.
+            // The check on the connection after the restart finds nothing owed: the trims stay.
+            assertTrue(rig.pane.applyState.getText().endsWith("so they do not add fuel twice. Nothing was changed."),
+                rig.pane.applyState.getText());
+            assertTrue(VeTrimMove.same(TRIMS, rig.ecu.trims));
             // A hand tweak of the trim-free VE is burned under the old trims the ECU holds again.
             rig.edit(image -> setRear(image, 2, 2, 50.5));
             int saves = rig.ecu.saves;
@@ -1370,13 +1386,11 @@ class VeAutotuneKeepDataPaneTest {
             next.pane.refresh();
             assertEquals(0, next.ecu.resets, next.pane.applyState.getText());
             assertTrue(VeTrimMove.same(TRIMS, next.ecu.trims));
-            // The record of the move is still there (no Restore settled it): its check runs out without a clear.
             next.pane.tickDebt(next.time + VeApplySequence.ANSWER_SECONDS + 1);
             next.stopped();
             assertEquals(0, next.ecu.resets, next.pane.applyState.getText());
             assertTrue(VeTrimMove.same(TRIMS, next.ecu.trims));
-            assertTrue(next.pane.applyState.getText().endsWith("so they do not add fuel twice. Nothing was changed."),
-                next.pane.applyState.getText());
+            assertNull(next.pane.debtCheck, "nothing is owed any more");
         });
     }
 
@@ -1397,16 +1411,12 @@ class VeAutotuneKeepDataPaneTest {
             lean.remove("currentVe");
             lean.remove("ve2value");
             rig.frames(lean, 6);
-            rig.ecu.trims = VeApplySequenceTest.FakeEcu.copy(TRIMS);
-            Map<String, Double> loading = frame(METRIC, 900, 30, 1.0, 1.0);
-            loading.put("TPSValue", 2.0);
-            loading.put(VeLtftTrims.LOAD_PENDING, 1.0);
-            rig.frames(loading, 0.3);
-            assertFalse(rig.pane.liveActive());
-            // The trims back are not the ones of Start (cleared): Restore writes nothing, the record stays.
+            restarts(rig, lean, VeApplySequenceTest.FakeEcu.copy(TRIMS));
+            // Restore writes the VE for the trims that are back, the record stays.
             int edits = rig.ecu.edits;
             rig.pane.restore.doClick();
-            assertEquals(edits, rig.ecu.edits);
+            assertEquals(edits + 1, rig.ecu.edits);
+            assertEquals(50, rig.rear(1, 1), 1e-9);
             assertNotNull(VeTrimDebt.load(settings.getChild(VeTrimDebt.NODE)),
                 "flash may hold the burned VE that contains the trims");
         });
@@ -1438,6 +1448,7 @@ class VeAutotuneKeepDataPaneTest {
         });
     }
 
+    /** [tag:ve_trim_debt_ecu] ECUs that do not tell who they are share one record: the last move is in it. */
     @Test
     void anotherEcuWithTheSameFirmwareStartsItsOwnRecord() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
@@ -1983,7 +1994,10 @@ class VeAutotuneKeepDataPaneTest {
         });
     }
 
-    /** [tag:ve_trim_load] A check answered while the ECU loads its stored trims is asked again as soon as it has them. */
+    /**
+     * [tag:ve_trim_load] A check answered while the ECU loads its stored trims is asked again as soon as it has them:
+     * the ECU restarted meanwhile, so on the next connection ([tag:ve_ecu_restart]).
+     */
     @Test
     void aCheckAnsweredDuringTheLoadIsAskedAgainAfterIt() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
@@ -2004,9 +2018,15 @@ class VeAutotuneKeepDataPaneTest {
             int resets = rig.ecu.resets;
             answerCheck(rig);
             assertEquals(VeTrimDebtCheck.Phase.FAILED, first.phase());
+            rig.frames(loaded, 0.3);
+            rig.pane.refresh();
+            assertSame(first, rig.pane.debtCheck, "not on the old tune");
+            rig.link();
+            rig.pane.refresh();
             rig.frames(loading, 0.3);
             rig.pane.refresh();
-            assertSame(first, rig.pane.debtCheck, "not while it loads");
+            assertFalse(rig.pane.debtCheck.busy(), "not while it loads");
+            assertEquals(resets, rig.ecu.resets);
             rig.frames(loaded, 0.3);
             rig.pane.refresh();
             assertOldTrimsCleared(rig, resets, "once it has them");
@@ -2165,6 +2185,7 @@ class VeAutotuneKeepDataPaneTest {
                 pending.put(VeLtftTrims.LOAD_PENDING, 1.0);
                 rig.frames(pending, 0.3);
                 assertFalse(rig.pane.liveActive());
+                rig.reconnect();
                 rig.frames(boot(1), 0.3);
                 rig.pane.restore.doClick();
                 assertFalse(rig.pane.liveState.getText().contains("Nothing was written"), rig.pane.liveState.getText());

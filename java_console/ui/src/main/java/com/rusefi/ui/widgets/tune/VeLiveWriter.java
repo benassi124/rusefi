@@ -419,7 +419,8 @@ final class VeLiveWriter {
                 return;
             }
         }
-        if (stopped) {
+        // [tag:ve_ecu_restart] The frames taken in since may have proven a restart: then nothing is written any more.
+        if (stopped || ecu.oldTune()) {
             return;
         }
         if (manual) {

@@ -22,14 +22,16 @@ import java.util.function.DoubleSupplier;
  * ({@link Facts#uploadWaits}), and the trim read gives way between its pieces. Once an upload waits, no further cell is
  * written; the read-back and the save wait for the link, at most {@link #STEP_WAIT_SECONDS}. A step goes out only while
  * its facts hold, asked fresh before each: the setting on and live tuning writing, the engine running (not for the
- * read-back), the same connection. While the tune learns trims, a cell gets its 0 only while the read it was planned
- * from is fresh enough ({@link #fresh}) that the ECU's own learning cannot have raised the cell to 0 or above. A cell
- * write still waiting on the link is decided again on the link's thread right before it goes out
- * ({@link VeApplySequence.Ecu#zeroTrimCell}): it is not sent after Stop or the setting going off ({@link #stop}, called
- * at once), once the newest frame does not show the engine running ({@link Facts#runningOnLink}), or once the read is
- * too old for it. A lost link, Stop or an engine stop ends the clear where it is, and no cell is written later; the next
- * decision reads afresh. As long as the ECU runs on, every such state only adds fuel. Its flash still holds the old
- * trims, so the save stays owed however the clear ended ([tag:ve_trim_clear_save_owed], {@link VeTrimClearSave}).
+ * read-back), the run of the ECU it began on ([tag:ve_same_run]). While the tune learns trims, a cell gets its 0 only
+ * while the read it was planned from is fresh enough ({@link #fresh}) that the ECU's own learning cannot have raised
+ * the cell to 0 or above. A cell write still waiting on the link is decided again on the link's thread right before it
+ * goes out ({@link VeApplySequence.Ecu#zeroTrimCell}): it is not sent after Stop or the setting going off
+ * ({@link #stop}, called at once), once the newest frame does not show the engine running
+ * ({@link Facts#runningOnLink}), once the read is too old for it, or once the console may not write or that run of
+ * the ECU is over. A lost link, a restart of the ECU, Stop or an engine stop ends the clear where it is, and no cell
+ * is written later; the next decision reads afresh. As long as the ECU runs on, every such state only adds fuel. Its
+ * flash still holds the old trims, so the save stays owed however the clear ended ([tag:ve_trim_clear_save_owed],
+ * {@link VeTrimClearSave}).
  * Read-back decides cell by cell: at or above
  * {@link VeLeanRescue#CLEAR_BELOW} is cleared (the ECU's own learning may have moved it); a written cell that still
  * holds its old value shows that the ECU does not take trim writes, and the rescue is off until the next Start. The
@@ -118,6 +120,11 @@ final class VeTrimClear {
          * engine running.
          */
         boolean runningOnLink();
+
+        /** The console may change the ECU now; not while a remote owner holds the link. */
+        default boolean editsAllowed() {
+            return true;
+        }
 
         /** {@link #uploadWaits} for a read on the link, asked between its pieces on the link's thread. */
         default java.util.function.BooleanSupplier giveWay() {
@@ -254,8 +261,10 @@ final class VeTrimClear {
     @Nullable
     private VeLeanRescue frames;
     private int breaksBefore;
+    /** [tag:ve_same_run] The run of the ECU the clear began on: every step of it is for that one alone. */
     @Nullable
     private Object connection;
+    private int restarts;
     @Nullable
     private Record record;
     private int next;
@@ -439,6 +448,7 @@ final class VeTrimClear {
         }
         lastBegun[table] = at.time;
         connection = ecu.connection();
+        restarts = ecu.restarts();
         record = new Record(table, tune.trimBank, VeTableView.cylinderName(tune.ve.title), wallClock.getAsLong(),
             at.stft, at.x, at.y, tune.loadUnit, lean);
         Record clear = record;
@@ -485,7 +495,7 @@ final class VeTrimClear {
             nothingRead = !fits;
         }
         // Stored trims that may still land later could make a planned cell positive: no plan from such a read.
-        if (!fits || !sameConnection() || !on() || !facts.running() || !ecu.trimsLoadProven(read)) {
+        if (!fits || lost() != null || !on() || !facts.running() || !ecu.trimsLoadProven(read)) {
             // Nothing was written: nothing to say.
             reset();
             return;
@@ -508,8 +518,9 @@ final class VeTrimClear {
             check();
             return;
         }
-        if (!sameConnection()) {
-            end("the link to the ECU was lost");
+        String lost = lost();
+        if (lost != null) {
+            end(lost);
             return;
         }
         if (!on()) {
@@ -555,7 +566,8 @@ final class VeTrimClear {
         mayGo = id;
         int index = next;
         // Decided again on the link's thread right before it goes out: Stop and the setting through mayGo, the engine
-        // by the newest frame, the read's age by the clock.
+        // by the newest frame, the read's age by the clock. The ECU's run and the console's permission to write are
+        // asked there too ([tag:ve_same_run]).
         double deadline = clear.loopOff() ? learnsNothingUntil - LINK_SLACK : readAt + maxReadAge(cell.old, learns);
         double until = learnsNothingUntil;
         int breaks = breaksBefore;
@@ -575,8 +587,9 @@ final class VeTrimClear {
             waiting = false;
             mayGo = 0;
             if (ok == null) {
-                clear.ended = !on() ? NOT_WRITING : !facts.running() ? ENGINE_STOPPED
-                    : clear.loopOff() ? LOOP_MAY_BE_BACK
+                String over = lost();
+                clear.ended = over != null ? over : !on() ? NOT_WRITING : !facts.running() ? ENGINE_STOPPED
+                    : !facts.editsAllowed() ? NOT_ALLOWED : clear.loopOff() ? LOOP_MAY_BE_BACK
                     : "a trim write was held back: it waited on the link too long";
                 check();
                 return;
@@ -596,6 +609,8 @@ final class VeTrimClear {
     /** Why a clear ended before its last cell, for Details: also in Tuning's Manual write mode. */
     static final String NOT_WRITING = "live tuning stopped or paused, or the setting was switched off";
     private static final String ENGINE_STOPPED = "the engine stopped";
+    /** A remote owner of the ECU took the link while a trim write waited for it. */
+    static final String NOT_ALLOWED = "tune changes are not allowed now";
     /** [tag:ve_trim_clear_loop_off] The same for a clear with closed loop held off. */
     static final String LOOP_MAY_BE_BACK = "the ECU's closed loop may be back, or live data was missing, so the other "
         + "cells need a new read";
@@ -613,8 +628,9 @@ final class VeTrimClear {
 
     private void tryCheck() {
         Record clear = record;
-        if (!sameConnection()) {
-            end("the link to the ECU was lost before the read-back");
+        String lost = lost();
+        if (lost != null) {
+            end(lost + BEFORE_READ_BACK);
             return;
         }
         if (!(now() - dueAt <= STEP_WAIT_SECONDS)) {
@@ -639,7 +655,15 @@ final class VeTrimClear {
         }, facts.giveWay());
     }
 
+    private static final String BEFORE_READ_BACK = " before the read-back";
+
     private void checked(Record clear, @Nullable double[][][] read, double asked) {
+        String lost = lost();
+        if (lost != null) {
+            // Trims of another run say nothing of what the ECU did with the zeros.
+            end(lost + BEFORE_READ_BACK);
+            return;
+        }
         if (read == null || clear.bank > read.length) {
             end("the read-back failed");
             return;
@@ -681,8 +705,9 @@ final class VeTrimClear {
 
     private void trySave() {
         Record clear = record;
-        if (!sameConnection()) {
-            end("the link to the ECU was lost before the save");
+        String lost = lost();
+        if (lost != null) {
+            end(lost + " before the save");
             return;
         }
         if (!on() || !facts.running()) {
@@ -724,7 +749,7 @@ final class VeTrimClear {
         if (waiting) {
             if (step == Step.WRITING) {
                 VeLeanRescue.Cell cell = record.planned.get(next);
-                if (mayGo != 0 && !(on() && facts.running() && sameConnection() && (record.loopOff() ? learnedNothing()
+                if (mayGo != 0 && !(on() && facts.running() && lost() == null && (record.loopOff() ? learnedNothing()
                         : fresh(cell.old, now - readAt, facts.learns())))) {
                     mayGo = 0;
                 }
@@ -792,9 +817,12 @@ final class VeTrimClear {
         mayGo = 0;
     }
 
-    private boolean sameConnection() {
+    /** [tag:ve_same_run] Why the ECU's run this clear began on is over, as Details says it; null while it lasts. */
+    @Nullable
+    private String lost() {
         Object current = ecu.connection();
-        return current != null && current == connection;
+        return current == null || current != connection ? "the link to the ECU was lost"
+            : ecu.restarts() != restarts ? "the ECU restarted" : null;
     }
 
     /** "5500 rpm, 98 kPa". */

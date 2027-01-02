@@ -52,6 +52,11 @@ final class VeSessionResult {
         this.connected = connected;
     }
 
+    /** [tag:ve_session_report] The cell was at the session limit at Stop. */
+    boolean atLimit(int table, int row, int col) {
+        return atLimit[table][row][col];
+    }
+
     /** The VE tables of the tune, counted or not. */
     int tables() {
         return names.length;

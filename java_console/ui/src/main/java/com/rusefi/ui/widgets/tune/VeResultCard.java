@@ -14,8 +14,9 @@ import java.util.function.Consumer;
 
 /**
  * [tag:ve_result_card] The card above the table after Stop: what {@link VeSessionResult} says, one text per row, with a
- * "Show" button at the left of a line that has cells. The title row with OK always shows. Given less height than
- * {@link #heightFor} asks, the texts scroll inside the card instead of being cut. Nothing on it has a tooltip.
+ * "Show" button at the left of a line that has cells. The title row with Save report ([tag:ve_session_report]) and OK
+ * always shows. Given less height than {@link #heightFor} asks, the texts scroll inside the card instead of being cut.
+ * Nothing on it has a tooltip.
  */
 final class VeResultCard extends JPanel {
     static final String TITLE = "Session result";
@@ -55,7 +56,10 @@ final class VeResultCard extends JPanel {
         }
     }
 
+    static final String SAVE = "Save report";
     final JButton ok = new JButton("OK");
+    /** Off until there is a report to save. */
+    final JButton save = new JButton(SAVE);
     final Map<VeSessionResult.Line, JButton> showButtons = new EnumMap<>(VeSessionResult.Line.class);
     private final JLabel title = new JLabel(TITLE);
     private final JPanel header = new JPanel(new BorderLayout(UIScale.scale(GAP), 0));
@@ -71,14 +75,22 @@ final class VeResultCard extends JPanel {
 
     /**
      * @param closed runs when the tuner presses OK
+     * @param saved  runs when the tuner presses Save report
      * @param shown  runs with the line whose Show the tuner presses
      */
-    VeResultCard(Runnable closed, Consumer<VeSessionResult.Line> shown) {
+    VeResultCard(Runnable closed, Runnable saved, Consumer<VeSessionResult.Line> shown) {
         super(null);
         setLayout(new Card());
         header.setOpaque(false);
         header.add(title, BorderLayout.WEST);
-        header.add(ok, BorderLayout.EAST);
+        JPanel buttons = new JPanel(new BorderLayout(UIScale.scale(GAP), 0));
+        buttons.setOpaque(false);
+        buttons.add(save, BorderLayout.WEST);
+        buttons.add(ok, BorderLayout.EAST);
+        header.add(buttons, BorderLayout.EAST);
+        save.putClientProperty(FlatClientProperties.STYLE_CLASS, "veAction");
+        save.setEnabled(false);
+        save.addActionListener(e -> saved.run());
         ok.putClientProperty(FlatClientProperties.STYLE_CLASS, "veAction");
         ok.addActionListener(e -> closed.run());
         add(header);
@@ -176,7 +188,7 @@ final class VeResultCard extends JPanel {
             + content.heightFor(width - insets.left - insets.right) + insets.bottom;
     }
 
-    /** The least height: the title row with OK, and one text line with its Show button (the rest scrolls). */
+    /** The least height: the title row with its buttons, and one text line with its Show button (the rest scrolls). */
     @Override
     public Dimension getMinimumSize() {
         Insets insets = getInsets();

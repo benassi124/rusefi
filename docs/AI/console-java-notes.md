@@ -468,6 +468,10 @@ height; re-evaluate after ancestor resize/layout as well as local resize.
 - The arrange overlay's Ctrl+C / Ctrl+V (copy / paste a gauge) are on its focused key listener only, never
   window-wide, so text fields in the same window keep their own copy and paste. Ctrl+D is Disconnect
   everywhere (`ShortcutsHelper`); do not reuse it for a local action such as duplicate.
+- From Java 9 on the look binds the arrow keys on every `JToggleButton` of a `ButtonGroup` and selects the neighbour
+  with `setSelected(true)`, without an `ActionEvent`: a switch that listens with an `ActionListener` lights one option
+  and shows another. Bind the arrows in `WHEN_FOCUSED` to a `doClick` of the neighbour (`VeTableView.segment`), or
+  listen for the selection.
 - A `JTable` with `autoStartsEdit` (the default) opens a cell editor for any unbound key, Ctrl combinations
   included, and consumes it, so a window-wide Ctrl key never arrives while the table has focus. Either set
   `JTable.autoStartsEdit` to false (TuningTableView) or let the key through in `processKeyBinding` (CurveWidget).
@@ -597,7 +601,8 @@ Analysis uses the current poll's resolved channel map on the connection thread, 
 keeps old values when a channel is missing from a poll. A map's bank is the trailing number of its raw lambda
 channel (`lambdaValue` bank 1, `lambdaValue2` bank 2; `Gego` is bank 1's STFT, `stftCorrectionN` bank N). With one
 VE table per cylinder (hd81: map 1 rear, map 2 front), a table whose wideband, STFT and LTFT are not from one bank,
-or whose cylinder `cylinderBankSelect` puts on another bank, is not learned. lts-25kansas firmware is refused.
+or whose cylinder `cylinderBankSelect` puts on another bank, is not learned ([tag:ve_not_learned_note] says so).
+lts-25kansas firmware is refused.
 
 **Correction.** F = raw lambda(t + d) / `targetLambda`(t) x EGO / 100 x (1 + LTFT, only while `ltftCorrecting`) x
 IAT and CLT coefficients, with d the table's wideband delay (standard 0.08 s + 1.5 engine cycles). `targetLambda` is the ECU's final target, WOT
@@ -675,6 +680,25 @@ flagged marks. Any write, status or statistic that differs fails it. Running the
 which the ECU's own VE (`currentVe` / `ve2value`) matches the lookup where the surrounding cells differ proves them
 and lifts a stop; without proof it stops after 5 s of running with half of it off the table. A point whose ECU VE
 differs from the lookup by more than 2 % and 0.5 VE is not learned: wrong units, idle VE or blends.
+
+[tag:ve_not_learned_note] `VeAutotune.stopMessage` is not null while a table learns nothing at all: its bank, its
+channels or its units. The cylinder's card names the reason in a few words (`VeAutotunePane.notLearned`), for the units
+only that the load was outside the table, as more is not sure; the whole text, with what to do, is in the card's hover
+text, in Details, and under the table in `VeAutotunePane.notLearnedArea`, before Start, in a preview, live and after
+Stop. These texts:
+- Say what the tuner can do and never that a sensor is bad: no check judges one.
+- Bank: the wideband comes before the setting. With the setting changed and the wideband still in the other cylinder's
+  exhaust, the table would learn the wrong cylinder.
+- Bank: the way out without the change is for a bike that lacks the wideband the table follows. With one wideband alone
+  that is not always so, as it may be just that one.
+- Bank: the engine stands still and the cylinder is loaded gently afterwards. The firmware works out closed loop and
+  learned trims for both banks whether a cylinder is on them or not, and applies those of the cylinder's bank from the
+  next fuel calculation on. `Reset LTFT trims` is no advice here: it clears both banks.
+- Units: a load held on the table comes first, since a long time off the table stops a right tune too. Only a preview
+  or live tuning measures, and the ECU's VE proves nothing where the cells around are alike or the INI has no channel
+  for it: `Reset data` ends the stop there. Stop comes before it, because Reset data ends live tuning without the burn.
+- "Cylinder bank selection" (menu Fuel) and "Override VE table load axis" (VE table page) are the names in the shared
+  `tunerstudio.template.ini` and `top_level_menu.ini`; `VeNotLearnedTest` holds them against an INI made from those.
 
 **Statistics.** Each point is spread over the four surrounding cells with `TableRebin`'s bin search and weighted by
 its duration against a 25 Hz sample (up to one sample, up to three in the high-load rows). `VeCellStatistics` takes medians
@@ -786,7 +810,8 @@ INI carries from them only into a table whose VE values equal the held table's e
 another tune starts at 1, and the held tables are dropped once a rebuild reads any table. Restore sets
 them back to what they were at the Start of the session whose VE it writes (`VeLiveSession.restored`,
 `VeAutotune.restoreFlaggedFuel`), also in tables read again since that Start. Another load or RPM breakpoint, another
-INI, an ECU with another tune and a console restart start them at 1. Undo to the start and hand edits do not change
+INI, an ECU with another tune, another ECU whose connect drops the data and a console restart start them at 1. Undo to
+the start and hand edits do not change
 them, which keeps fuel.
 
 What the correction bounds: a point's fuel is interpolated from its corner cells, all inside the 3x3 of every cell its
@@ -938,7 +963,10 @@ real write drops one still waiting for the link; no pace or queue of the writer 
 request: one given up after 20 s without an answer, or replaced by a real write, is not sent when it gets the link
 late. `LiveEcu.keepArmed` sends it once on the link's thread through `executeCommand`, as the trim cell clear does,
 with an answer time of `ANSWER_MILLIS` (500 ms) instead of the link's 10 s, and only when the RAM copy holds those
-bytes then. The link drops pending bytes only before it sends a request, so a late answer would be read as the next
+bytes then, the run of the ECU it was asked for lasts ([tag:ve_same_run]) and no Manual write mode, tune review or
+remote owner of the link forbids a write. A write held back by any of these counts as not sent, not as unanswered, so
+it slows no later try; an answer that comes after that run is over, also because the link closed, counts as none. The
+link drops pending bytes only before it sends a request, so a late answer would be read as the next
 request's answer: without an answer in that time, `LiveEcu.inStep` puts the link back in step before it is free
 ([tag:ve_keep_armed_in_step]). It sends one page read of the same cell (`TS_READ_COMMAND`, read-only, whose answer is
 longer than any chunk write's; the CRC check is not used because the firmware runs its configuration wizard on it,
@@ -969,10 +997,12 @@ does. It is no edit, upload, undo step, session count or Burn reason. A try the 
 after the tick that handles its answer. After twenty tries in a row without an answer the next try waits
 `BACK_OFF_SECONDS` (10 s, which does not follow `KEEP_ARMED_SECONDS`) instead ([tag:ve_keep_armed_backs_off]); any
 answer of the ECU starts the count anew: a keep-armed write it answered, taken or refused, and a session write its RAM
-was seen to hold (`VeKeepArmed.took`). A try that sent nothing neither counts nor starts it anew, and an error of the
-link counts as no answer. The rule is a count and nothing else, so it cannot shorten a suspend that a taken write
-still holds: twenty tries after any answer take about half a minute, more than the 20 s that answer holds, and an ECU
-that answers now and then never reaches it. Real uploads go first, so a keep-armed write can wait behind front-only
+was seen to hold (`VeKeepArmed.took`). A try that sent nothing neither counts nor starts it anew, nor does one whose
+link closed or whose ECU restarted before its answer was taken in ([tag:ve_same_run]); a send or read that fails closes
+the link. An error of the link that leaves it open counts as no answer. The rule is a count and nothing else, so it
+cannot shorten a suspend that a taken write still holds: twenty tries after any answer take about half a minute, more
+than the 20 s that answer holds, and an ECU that answers now and then never reaches it. Real uploads go first, so a
+keep-armed write can wait behind front-only
 uploads; the 5 s leave room for about three lost answers in a row around them. On `VeLiveDyno`, with three in ten
 keep-armed answers lost the suspend never lapses, on a hold and on pulls without a fuel cut with 3 s uploads (22
 draws of which answers are lost, among them the five in a hundred that lapse with a 10 s interval), and it holds as
@@ -1062,11 +1092,16 @@ The flag is never cleared, so it says nothing about the load. `VeLtftTrims.Proof
 connection once a read shows a trim that is not zero with no hit counted, or once the engine has run there: 2 s at 600
 RPM or more with no gap over 1.5 s, or a hit counted ([tag:ve_trim_load]). A flash chip serves the one queued read
 within a second of ignition on, so nothing lands later. A board that keeps its trims on the SD card alone while USB
-holds the card is not covered, by decision. A pending load, an uptime (`seconds`) that goes down or a restart the pane
-notices ends it. When the engine has run the pane reads the trims once more and repeats an owed-move check that was
+holds the card is not covered, by decision. A pending load or a proven restart ([tag:ve_ecu_restart]) ends it. When the
+engine has run the pane reads the trims once more and repeats an owed-move check that was
 asked before. Until then, with the flag set and no landed trims seen, no live read goes out and no fuel is taken out
-(under a VE override nothing waits, as no read counts there); adding fuel never waits. After a restart (a
-pending load, or an uptime that goes down) the pane reads the trims once more as soon as the load is no longer
+(under a VE override nothing waits, as no read counts there); adding fuel never waits. The same holds while the load is
+pending: the first read of a session goes out the moment the load is over, and until it is answered the live line does
+not count the time as one in which the ECU did not answer (`VeAutotunePane.trimsLanding`, `loadedReadDue`). The ECU
+applies no stored trims meanwhile, so a reading from then may add fuel at once, but a stored negative trim that lands
+later takes out what the reading asked to take out. So when the load ends, exactly the cells that took such a reading
+lose their data, in a session and in a preview; the others keep theirs (`VeAutotune.trimsLoaded`). After a restart or a
+pending load the pane reads the trims once more as soon as the load is no longer
 pending; live tuning, Start, Apply and the check of an owed move come first. After a load that timed out that read
 shows in the views but proves nothing until the engine has run. Trims of an earlier connection
 or from before a restart on the same link (`trimsHere`) prove nothing. An ECU without an SD card counts as loaded in
@@ -1076,7 +1111,65 @@ and none count (`loadNotReported`). While an owed move is checked in a session, 
 judges the VE the ECU held when it first asked for the trims on the connection (`debtVe`), as the session may add fuel
 meanwhile: also when it asks again and after Stop, until it has a result. An edit that is not live tuning's own write
 drops that VE. A failed check asks again on the same connection, at most every 10 s, or once the ECU has loaded its
-trims when it failed for that.
+trims when it failed for that. A Start on an ECU with any record of a move waits for a pending load, as only the trims
+after it tell whether the move is owed, then for the check of the record, and goes on by itself, whatever the engine
+does (`VeAutotunePane.startAfterLoad`, `START_WAITS` in the live line). An owed move with the engine running is then
+said in the line, without a window (`startWaited`): nobody pressed anything at that moment. Start's one question, about
+VE tables changed since an unfinished move ([tag:ve_start_at_once]), can still come then: it is the question of that
+press, a few seconds later, and without a yes nothing is written. Another action of the operator, another connection or
+another tune ends the wait. It is short, as the ECU itself ends a pending load with `ltftLoadError`. Without a record
+Start goes live at once, also during a load. Move trims, Apply and a Restore starting VE that goes by the trims ask to
+try again (`STILL_LOADING`).
+
+[tag:ve_ecu_restart] **An ECU that restarts on a link that stays up.** Over CAN or TCP the link outlives a restart of the
+ECU. The console reads the ECU's tune once per connection, so its copy is then of before: the ECU runs its burned tune
+and its stored trims. Two live frames of one connection prove a restart (`VeLtftTrims.Proof.restarted`): the uptime
+(`seconds`) went back, or fell more than 10 s behind the time between the frames. Only where the ECU reports no uptime
+do the load signals prove it: a pending load that rises, or `ltftLoadError` that rises with no pending load before it.
+The first frame of a connection proves nothing, nor does a missing value or a pending load that ends in the error,
+which is the ECU's own time-out. `Proof.restarts()` is no count of restarts alone: it also rises with every frame of a
+pending load. The tab sees a restart only while it takes live data, so while it is shown, live tuning runs or a Burn is
+in doubt, or once it is shown again. An ECU whose firmware sends no uptime shows a restart under a hidden tab only while
+the load of its trims is still seen: after that it is not noticed, also when the tab shows again, and an unburned move
+then counts as being in RAM. All of this is about the tab's own work; Tuning's Burn and Write know nothing of a restart.
+
+A proven restart is acted on once, before anything else of the tab's tick and of Start (`VeAutotunePane.restartSeen`), and
+nothing of the tab goes to the ECU on that connection any more (`oldTune`). The tab closes the link and has the console
+connect again at once (`reopenLink`; tests set their own). The tune read then decides as after a lost link: a session whose
+VE the ECU still runs goes on, as every cell was burned; any other ends and says how many cells are gone, and a session
+that was stopped before says the same (`goneWithRestart`). An unburned move of the trims is named instead: together with
+the live changes where the restart ended the session (`RESTARTED_MOVE`), alone where the session had ended before
+(`RESTARTED_LATER_MOVE`). The locks stay. Where only VE cells differ, those and the cells around them lose their data as
+after a hand edit, and the others keep their readings and Done (`takeRestartedVe`); where other settings were lost too,
+all data goes. None of this is for an ECU that told already that it is another one ([tag:ve_trim_debt_ecu]). A TCP
+connection is not opened again by the console, so the tab leaves it open: the session ends, and until the user connects
+again Start, Apply, Move trims, Restore starting VE and the tab's Burn do nothing, and the live line says to reconnect
+(`OLD_TUNE`). The same goes for every link the console would not open again by itself
+(`LinkManager.isAutoReconnectPending`).
+
+The console sends a write or a Burn again for up to 10 s until the ECU answers, so an ECU that just restarted can take
+it before a live frame shows the restart; that Burn keeps the VE the ECU came up with. So a Burn is sure only once a
+later live frame shows that the ECU ran on. Until then `BurnDoubt` keeps what was known before it (the VE burned last,
+the state of a plain Apply, the record of moved trims). A proven restart brings that back and clears the apply line
+that said "Burned" or that the trims were saved (`takeBurnBack`); so does the tune of the next connection where the link
+went before such a frame, unless that ECU has other firmware. The tune read next settles what became of that Burn: for
+the record of moved trims (`VeTrimDebt.flashHolds`), and for the not-burned line and the line of a plain Apply, where
+only exactly the VE of that Burn counts as burned (`burnTakenBack`), as any other may hold a live write that the
+restarted ECU took into its RAM alone. Only the tune the ECU came up with can tell that: on a link that stays, the
+console's copy is from before the restart and settles nothing. Later the ECU's RAM may hold the same VE again, loaded or
+typed in and not burned. Taken for the one in flash, it would have the tab clear the old trims that came back and save
+that, while the VE in flash still needs them. So that tune is asked once, and a hidden tab with a Burn in doubt does not
+rest (`burnInDoubt`): it looks until a live frame confirms the Burn, or else until the next connection, where it looks
+within a tenth of a second after the console has the tune, and rests once the ECU has told who it is as well. Only what
+is changed and sent within that tenth would pass for the tune in flash.
+
+Tuning's own Burn wakes a hidden tab that rests, for the same reason, but not one that was closed. On a connection that
+tab has taken no live frame from, the first one confirms the Burn, so a restart before it is not seen. Without VE tables
+no live data is asked for and the tab rests; while no ECU is connected, or an edit waits to be written in Manual, it
+looks on. A hidden tab that looks works as one that shows, so it also runs the connection's check of moved trims
+([tag:ve_trim_move]), which may clear them and have that saved; it rests only once a check that started has ended and
+its result is in the record (`debtCheckRuns`). Nothing is burned again by itself. "Burned" can stand
+wrongly only from such a Burn to the next live frame, or to the next tune read where the link goes first.
 
 **Moving trims into the VE.** Clearing trims changes every cell's fuel, so Apply and the tuner's own Move trims button
 first move every cell's trim into the VE (VE x (1 + trim), also locked and held cells, and the cells of a table left
@@ -1102,8 +1195,9 @@ is blocked there), when `veOverrideMode` makes the VE load differ from the fueli
 manual write mode, and unless fresh live data shows RPM 0 with the ECU powered: with the engine stopped no fuel is
 burned and nothing is learned while it runs. The move's engine check (`VeEngineWatch`) follows every live poll; the
 tables' own feed pauses while ECU RAM takes a write and while the tab is hidden outside live tuning, which is no running engine.
-`VeTrimMove.next` ([tag:ve_trim_move]) is the one pure decision; it takes the link, engine stopped, automatic writes,
-steps and the 20 s deadline, what ECU RAM holds (old, in-between, target, a mix, other, or still sending) and the
+`VeTrimMove.next` ([tag:ve_trim_move]) is the one pure decision; it takes the link (the connection the move began on,
+and no restart of the ECU on it since, [tag:ve_same_run]), engine stopped, automatic writes, steps and the 20 s
+deadline, what ECU RAM holds (old, in-between, target, a mix, other, or still sending) and the
 trims read (moved, cleared, other, or not proven loaded) and answers write in-between, clear, write target, done,
 wait, or one STOP. `VeApplySequence` only executes it and asks again after every answer and tick. The move clears
 once: a read right after its clear that still shows the moved trims stops it (the reset does not work, and pressing
@@ -1112,26 +1206,36 @@ gives less fuel than before and without them never less than the target, also be
 landed only some cells, since VE and trims interpolate with the same non-negative weights. With the trims cleared, any
 VE but the in-between one and the target goes to the in-between one first for the same reason. A STOP is final and its
 text says which VE runs, whether the trims count, what that does to fuel (for a mix, by the cells it can hold), and
-one thing to do; pressing Move trims, Start or Apply again with the engine stopped is the only way on, but Restore
-starting VE also ends a move that began after the session ([tag:ve_restore_after_move]). No status line
-or checklist item asks to stop the engine for the trims, and "Trims moved. Start the engine." shows only while live
-tuning waits for the engine after Start finished an owed move. A stop without fresh live data may be the ignition
+one thing to do; after a restart of the ECU it says that the VE is not known, as the console's copy of the RAM is
+from before it, and after a proven restart on a link that stays also that the ECU has to be connected again first;
+pressing Move trims, Start or Apply again with the engine stopped is the only way on, but Restore starting VE also
+ends a move that began after the session ([tag:ve_restore_after_move]). Once a restart is proven, no Apply, with or
+without trims, no move and no check of an owed one begins on that connection ([tag:ve_ecu_restart]): each plans
+from the VE of before, and a move or a check would clear trims the burned VE needs; a new connection reads the tune
+again. No status line or checklist item asks to stop the engine for the trims, and "Trims moved. Start the engine."
+shows only while live tuning waits for the engine after Start finished an owed move. A stop without fresh live data
+may be the ignition
 switched off, so trims the move had cleared count as unknown then; a stop after the clear says that a key cycle brings
 back the burned VE without what the move wrote, and the trims the flash holds: the ones from before unless the ECU
 saved the cleared ones meanwhile. A plan without trims is written and confirmed (after 10 s without the upload the
-line says to check it); afterwards the Apply line says when an Undo brought most changed cells back, and a Redo
-(burned, when the Burn was of that VE).
+line says to check it); afterwards the Apply line says when most changed cells hold their old value again, and a Redo
+(burned, when the Burn was of that VE). On the connection of the Apply only Tuning brings the old VE back, and the line
+sends the tuner to Redo (`VeApplySequence.UNDONE`). On another connection Redo is empty and those cells have no data, so
+it asks for new readings: after a restart the live data showed it says that the restart took the unburned changes
+(`LOST`), otherwise it names no cause (`OLD_AGAIN`), as a tune loaded since or an ECU that lost the link with its power
+looks the same.
 
-**Move record and owed saves.** One bounded `VeTrimDebt` record (preference child node `ltft_debt`: signature, VE
+**Move record and owed saves.** One bounded `VeTrimDebt` record per ECU ([tag:ve_trim_debt_ecu]: signature, VE
 layout, trim-free, in-between and target VE, the moved trims, a moving flag, SHA-256 digests of at most 8 VEs burned
 since) survives a console restart. While the flag is set, Start and Apply finish the recorded move when the trims read
 are the moved ones or strictly cleared (UNFINISHED), asking first when the VE tables were changed outside; other trims
 lead to a fresh plan from the VE and trims now, whose record replaces it once stored; a new move that stops before its
 first write or clear puts the record it replaced back, so what that record knows (burned VEs, carried trims) still
 counts. The burn advice follows the record: wait while the move runs, finish it first while it is unfinished, burn
-before switching off while the working VE holds moved trims whose clear is not saved. A new move replaces the record;
-when it starts from a VE that contains the earlier move's trims, the flash may still hold those (their clear is saved
-only once the card is free), so the record carries them over, with the sets the earlier record carries (newest first,
+before switching off while the working VE holds moved trims whose clear is not saved. A new move replaces the record of
+its ECU; when it starts from a VE that contains the earlier move's trims, the flash may still hold those (their clear is
+saved only once the card is free), so the record carries them over, with the sets the earlier record carries (newest
+first,
 at most three), and clears them when they come back on a burned VE that contains its own trims; on any other VE (the
 trim-free one of the record included, and a move made with those trims back on it) the check says UNKNOWN; a new move
 from the same trim-free VE (the earlier one stopped before a write) carries only the earlier record's sets, and a
@@ -1168,12 +1272,85 @@ chose with the trims cleared. After the move, cleared trims on the trim-free VE 
 saved the cleared trims before a Burn) are LOST while every trim is within 1 %: the status line says so and Start or
 Apply writes the target again. Trims learned above that on the trim-free VE are OTHER to the move, so the check gives
 NOT_BACK and Start or Apply makes a fresh plan that keeps the present fuel. `VeTrimDebtCheck` runs on every connection
-while no move runs: old trims on a burned VE that contains them are cleared at any RPM and saved, also while the move
+while no move runs, once the ECU told who it is; it judges an answer (a read, the reset, the save) only while the run of
+the ECU it began on lasts, else it ends and asks again, on the same link or the next one, and what it found asks for no
+save at a later Burn once
+the ECU restarted ([tag:ve_same_run]): old trims on a burned VE that contains them are cleared at any RPM and saved,
+also while the move
 did not finish; old trims on the trim-free VE are left alone. The reset clears every cell of both banks, so trims
 learned since in other cells are cleared and saved as zero too, and the text says so. A Burn of a VE that holds the
 trims sends `ltftwrite` only after the trims were cleared on that connection and while no load of the stored trims may
-still land ([tag:ve_trim_load]: the firmware serves a queued load before a queued save); it saves whatever the RAM
+still land ([tag:ve_trim_load]: the firmware serves a queued load before a queued save), and its OK counts only while
+that run of the ECU lasts; it saves whatever the RAM
 holds then, trims learned on the new VE included, over the moved ones.
+
+[tag:ve_trim_debt_ecu] **Whose record it is.** What an ECU's flash holds is the business of that ECU alone, so each has
+its own record (`VeTrimDebts`), and nothing done on one ECU reads, changes, finishes, clears or replaces the record of
+another. An ECU is known by the live channel `mcuSerial`, the sum of its chip's unique id, which the firmware works out
+before it answers on any link: the same over USB, CAN and TCP, with every tune and firmware. The console keeps a hash
+of it (`VeEcuWatch.name`). It asks for the channel only until the first poll of a connection and takes no value from
+before that, so the ECU is known a moment later than its tune. The tune's own `device_uid` names no ECU here, as a tune
+copied from another bike brings that bike's. An ECU whose INI lacks the channel, or that sends 0, has the record
+without a name, which all such ECUs share.
+
+The records are in the preferences: child `ltft_debt` is the one without a name, in the format of consoles that know
+only that one, and `ltft_debts` has one child per named ECU. Such a console reads, saves and clears `ltft_debt` as ever
+and leaves `ltft_debts` as it is; it neither knows nor warns of what is in there. None is dropped for age or number:
+each is about 20 kB at most, and an ECU in a drawer still has the old trims in its flash. One that cannot be read, such
+as one of a newer console, is dropped when it is taken in hand, and the data line says so once; that line outlasts the
+first tables after the start and the loss of another ECU's readings.
+
+`VeAutotunePane.storedDebt` is the record in hand, `debtEcu` its ECU. `takeEcu` runs in every tick and before each
+entry: once the connected ECU told that it is another one, it saves the record in hand under its own ECU, with what
+live tuning wrote, drops the check that runs (`VeTrimDebtCheck.cancel`: a late answer does nothing), a save that waits
+for its answer and a Burn that Stop or Restore still owes, and takes the new ECU's record. A record carries its ECU and
+firmware from the moment it is made (`stamp`), so saving it cannot give it to another. A move of the trims is ended
+first, and none runs over the change, so the record in hand is always the one the move began with. A Burn in doubt
+([tag:ve_ecu_restart]) is judged only by a tune of its own ECU or by a later Burn on it, which is in flash whatever
+became of the one before; where another ECU comes instead, the record is saved with both VEs counted as burned, so old
+trims that come back on either are cleared. A session that would run on over such a change, as with a copied tune, ends
+(`ANOTHER_ECU`): its readings, trims and trim clears are the first ECU's.
+
+The collected data and the locks are of one ECU too (`dataEcu`). Once an ECU told that it is another one, both go as
+for an ECU with another tune, and where there was data the data line says "Collected data cleared: another ECU is
+connected." (`takeData`): with a copied tune the next Start would otherwise take fuel out of cells that ECU never ran
+in. Where there was none the tables stay and lose their locks at once (`VeTableView.unlockShown`). Both have to have a
+name: where one of the two tells none, and when an ECU tells its name for the first time since the console started, all
+stays. One ECU keeps its data over any number of links, whether the tab is shown or not and however late the name comes.
+Touched marks go by the tune and stay.
+
+Until the ECU told who it is, the tab begins nothing: no Start, Apply, Move trims or Restore, no check, no save of
+cleared trims; the reason shown is the one for missing live data. Live tuning that goes on over a reconnect, and a Burn
+asked for on that link, never wait for it; a Burn that Stop or Restore owes from the link before does ([tag:ve_burn]).
+What the record says of a live write, a Burn, a tune read after a restart and the trims read waits (`whenKnown`) and is
+entered once `takeEcu` took the ECU; it is dropped with the connection, and on a link that stays with a restart. Each of
+these entries carries what was written, burned or read, or reads only the ECU's RAM. A tab that looks sees the tune of
+the link before it takes another ECU's record, also a hidden one that Tuning's own Burn woke ([tag:ve_ecu_restart]). One
+that rests (`restsHidden`), as a closed tab does, takes the record without it, as Tuning's own Burn belongs in the
+record of the ECU it went to, but only from an ECU with the firmware of the tune the tab has (`sameIni`): a record fits
+one firmware's tables, and the tab still has the other's. With other firmware the entries wait until the tab has taken
+that ECU's tune in, and a Burn's VE is taken out of the burned tune only then. Where that link goes first, its Burn is
+not in the record. The readings and locks go when the tab looks again. The moment counts as careful as before it: the
+record in hand still holds a Burn back while its move is half done (`lastDebt`).
+
+A record without a name may be about an ECU that has one now (`takeUnnamed`, on a new connection and after each read of
+the trims). Its trims prove it, the record's own or an earlier move's (`VeTrimDebt.back`): the record moves to that
+ECU. The VE alone proves less, as a second bike may run a copy of the tune: the ECU gets a copy, once (`copied_to`
+keeps who took one; an older console does not read it and drops it when it saves), and the record stays for the one
+with the trims. That VE is the moved, the in-between or the last written one, one burned since, or a mix of them while
+the move is half done; the VE from before the move counts only without trims and while none with the trims in was
+burned, as a new ECU with the starting tune looks the same (`VeTrimDebt.ranOn`). Without either proof the record stays
+where it is and nothing is said. A record the ECU has already gives way only when nothing waits on it (`owesNothing`:
+move done, burned, save asked for), and stays when it tells the same.
+
+Known limits: two chips with the same 32-bit sum share a record. Over a proven restart the tune is read before the ECU
+tells its name, so another ECU plugged in within that moment, whose tune differs in VE cells only, is taken for the one
+that restarted until it tells its name; then the readings and locks go, and the line of the session still says that the
+ECU restarted. The record is not touched. A Burn answered on a link that goes before its ECU told who it is, is not
+entered. Nor is one while the tab has not been shown since the console started, as it knows no VE tables then. The save
+a trim clear owes is lost when a session starts on another
+ECU. `VeTrimDebtEcuPaneTest` walks two ECUs through the pane, `VeTrimDebtsTest` has the files of an older console, and
+`VeEcuWatchTest` the name.
 
 **Live tuning.** The ECU's learned trims stay in the ECU and are counted: F already holds (1 + applied trim), so the
 new VE is VE x F (the need is F - 1, no trim divides it) and the session limits count on the VE at Start. Start moves
@@ -1193,8 +1370,8 @@ without any trim, a tune whose temperature correction is below 1 - x (for exampl
 that the data wants leaner at about (1 - x) / C x its true VE; the cell then says it is held by the correction. A late
 answer counts as no read, and the unread time counts from the last usable one. The pane reads the trims when a leaner
 write waits for them, every 5 s while the ECU learns, and after a reconnect, each at most every 0.5 s (a read without
-answer for 3 s is given up); a read while the stored trims load counts as failed, and while the live data says they
-load every earlier read stops counting. The trim read and the VE upload share the link: a read is asked for only after
+answer for 3 s is given up); none is asked for while the stored trims load ([tag:ve_trim_load]), one that was out counts
+as failed then, and every earlier read stops counting. The trim read and the VE upload share the link: a read is asked for only after
 the tick's writes, and never while a write is on its way or a richer write is due; a read already on the link reads in
 pieces of the INI's blocking factor and stops before the next piece once an upload waits (`VeLtftTrims.readGivingWay`,
 `VeAutotunePane.liveUploadWaits`), answering `GAVE_WAY`, which is neither a read nor a failure. So an upload that adds
@@ -1220,8 +1397,8 @@ starts again, and an INI that does not report it leaves every record unknown. No
 while fuel is taken out this way, and only
 when the INI does not report it does the live line say `TRIMS_OTHER_LOAD`; **What Start does** then says live tuning only
 adds fuel. Start, the ticks and the reads' times all come from the
-pane's one clock (`VeAutotunePane.liveClock`). Without a fresh good read a table takes no fuel out, and after 3 s the
-live line, first in its box, says so, naming the table when not all are affected: "Trims not read for N s (the ECU did
+pane's one clock (`VeAutotunePane.liveClock`). Without a fresh good read a table takes no fuel out, and after 3 s, not
+counted while the stored trims load, the live line, first in its box, says so, naming the table when not all are affected: "Trims not read for N s (the ECU did
 not answer in time): fuel is only added, none taken out." when the newest read failed or came late, "Trims not read
 for N s while fuel is added: none is taken out until they are." when reads were put off for uploads. A cell the floor
 holds or cuts is Limited with the reason, not Done or Collecting. With a trim: "Held: the ECU's trim already takes 8 %
@@ -1251,7 +1428,8 @@ running session); on, the ECU keeps what the tune has on of accel enrichment (wh
 the mode is one it suspends), closed loop, trim learning and the overrun fuel cut off from Start until about 20 s after
 Stop (`VeLiveWindow.keptOff`, [tag:ve_keep_armed]). Start that owes no
 move goes live also while the stored trims still load or the read failed; Start asks nothing about the load
-([tag:ve_trim_load]). An ECU restart ends the session (the ECU runs its burned VE and stored trims again). While unburned, the
+([tag:ve_trim_load]). An ECU restart ends the session unless the console opens the link again by itself and the ECU's
+flash held the session's VE ([tag:ve_ecu_restart]). While unburned, the
 tooltip of the not-burned line and Details say what switching the ignition off before Burn does: it undoes N changed cells,
 counted against the burned VE (not the VE at Start), up to y % less fuel where fuel was added. That VE is the one read
 when the console connected unless a Burn was seen on this connection; then the sentence says "the N cells changed
@@ -1292,10 +1470,29 @@ not move them again. A Start that finds moved trims on a VE they belong to settl
 (`VeAutotunePane.settleAtStart`). The record itself stays at least until the check of a new connection, as the ECU's
 flash may hold a VE with the trims in and Undo may bring one back; that check keeps it only while it carries the trims
 of an earlier move or the VE burned last has the trims in. An ECU that restarted while the VE was on its way is checked
-for the moved trims again. Restore is off while the ECU already runs that VE by the trims last read, which outside live
-tuning are read again only once the engine stops or after a reconnect. With no move since the session it writes the VE
-at Start, also when the ECU learned on after Stop; the button's hover text says which of the two it brings back. The
-whole session is one undo step in Tuning.
+for the moved trims again. Restore is off on another ECU than the session's ([tag:ve_trim_debt_ecu]), and while the ECU
+already runs that VE by the trims last read, which outside live tuning are read again only once the engine stops or
+after a reconnect. With no move since the session it writes the VE at Start, also when the ECU learned on after Stop.
+One case differs: that VE holds trims which a move put in before the session, or at its Start, and a restart of the ECU
+loaded them again, as its flash still has them; on top of it they would count twice. The session keeps which ones
+(`VeAutotunePane.startHolds`, from `VeTrimDebt.heldBy` at Start), as the check after the restart ends the record when it
+finds them on the VE they belong to. With such a VE at Start the trims are read at the press, with the refusals above,
+where they can have come back (`VeAutotunePane.heldMayBeBack`): a restart is proven ([tag:ve_ecu_restart]), the
+connection is not the one of Start (Tuning may have sent a restarted ECU the session's VE again, so that VE in its RAM
+proves nothing), or the trims last read show them. Where they cannot, as in a running session and after an ordinary
+Stop, the VE at Start goes back at once: no read, no wait, no refusal. After a move by Start itself the trims are
+always read. Are they back, the VE written is the one that gives the fuel of Start with them, by the formula above
+(`VeStartFuel.returned`); a cell whose VE gives it already keeps that VE, so after a key cycle back to the VE from
+before the move the button is off unless the fuel differs. No trims at Start, or zeros that Start read before the
+engine had run, count as cleared there; a negative trim of Start that the lean rescue cleared is not counted in. Are
+they not back, the VE at Start is written as without a move, also before the engine has run: old trims that land on it
+later are found and cleared by the check of the move's record, as on every burned VE that holds moved trims. Only where
+that check could not clear them does Restore ask to let the engine run first (`RUN_FIRST`,
+`VeAutotunePane.clearsHeldLater`): the record is gone, as the trims were found on the VE they belong to, or live tuning
+goes on after a reconnect and the VE at Start was never burned. After a move by Start itself it does not ask for that
+even then. The check of the move's record waits while Restore reads the trims or asks and while its VE is on its way
+(`VeAutotunePane.restoreRuns`), as it may clear the trims that VE is for. The button's hover text says whether it brings
+back the VE or the fuel of Start. The whole session is one undo step in Tuning.
 Live tuning never pauses
 or slows for a lean reading, least of all at high load: `VeLiveGuard` only warns (from the lower of the high-load
 setting and 75 kPa) while fuel keeps being added. A wideband that does not read (not valid, no lambda, or in its 1 s
@@ -1327,9 +1524,9 @@ learning weights and the table's total in Details stay corner-weighted. The numb
 those that held data, `VeAutotune.clearedByRereading`), after a hand edit in it, and after a hand edit beside it where
 it held data. A blank cell holds no steady data and has had none cleared since the tab last read its tables. Every cell
 is blank again, also one that ran or was tuned before, once the tab dropped all data and read the tables anew: with a
-"Collected data cleared" line (a connect to an ECU with another tune, a tune load that ends live tuning or changes a
-setting the data depends on) and after "Reset data". A tune load that changes only VE while no session is live counts as
-a hand edit: only the changed cells and the cells beside them that held data are cleared.
+"Collected data cleared" line (a connect to another ECU or to one with another tune, a tune load that ends live tuning
+or changes a setting the data depends on) and after "Reset data". A tune load that changes only VE while no session is
+live counts as a hand edit: only the changed cells and the cells beside them that held data are cleared.
 At high load, where a lean cell runs the engine lean, a written cell weighs two additions: from all of its data and
 from its data since the write alone. It offers the larger, and live tuning writes it as soon as either is due by its
 own weight; that timing goes by the clean proposals (`VeAutotune.otherAddition`), so flagged readings never make a
@@ -1401,7 +1598,7 @@ the refresh timer's next tick (100 ms), and only on the link the write went out 
 ends the session as a change of the tune outside live tuning, also where the ECU's RAM holds the write
 (`VeAutotuneLivePaneTest.aDropRightAfterALiveWriteEndsTheSessionAsATuneChange`). The trim check's 10 s answer time
 (`VeTrimDebtCheck`) is counted in `tickDebt`, which runs from that timer while the tab shows and, with the tab hidden,
-while live tuning runs or waits to begin.
+as long as it does not rest (`restsHidden`).
 
 The closed-loop tests (`VeTrimLiveLoopTest`) run on `VeLiveDyno`: an engine whose ECU learns trims from its own
 wideband the way the firmware does (half the correction, 30 s closed-loop start delay, an overrun region with a slow
@@ -1443,8 +1640,10 @@ both 0.15 s before the write reaches the ECU. So with learning on only cells bel
 from a fast read; a cell too old for its read is passed over for a more negative one that is not. A cell write still
 waiting on the link is decided again on the link's thread right before it goes out: it is not sent after Stop or the
 setting going off (both end the clear at once), once the newest frame does not show the engine running
-(`Facts.runningOnLink`, kept on every frame), or once its read is too old by the live clock. A cell write unanswered after 1 s ends the
-writing, and the read-back decides without counting that cell as refused. Each step goes out only while no VE upload
+(`Facts.runningOnLink`, kept on every frame), once its read is too old by the live clock, once the ECU's run it was
+read in is over, or in Manual write mode, during a tune review and while a remote owner has the link
+([tag:ve_same_run]). A cell write unanswered after 1 s ends the writing, and the read-back decides without counting
+that cell as refused. Each step goes out only while no VE upload
 waits (the same rule as live tuning's own trim reads, [tag:ve_trim_floor]), and its reads give way between pieces;
 once an upload waits no further cell is written, and the read-back and save wait for the link at most 5 s. A clear
 never starts while one of live tuning's own trim reads is out, and those reads wait while a clear runs; its read-back
@@ -1452,10 +1651,31 @@ is the session's newest read, so the floor's hold ends by itself for cleared cel
 cell: at or above -0.5 % is cleared (the ECU may have learned it meanwhile); a written cell still at its old value,
 while the ECU's stored trims are proven loaded, means the ECU does not take trim writes, and the rescue is off until
 the next Start; should the load read unproven by then, old values back may be a late load, so the clear just ends and
-the next decision reads afresh. A lost link, Stop or an engine stop ends a clear where it is, and no cell is written
-later. That only adds fuel for as long as the ECU runs on; what its flash holds is the next paragraph's matter. The only
-memory that decides anything about a clear is each table's cool-down and that "off"; the session's records of its clears
+the next decision reads afresh. A lost link, a restart of the ECU, Stop or an engine stop ends a clear where it is,
+and no cell is written later; Details gives each its own reason. That only adds fuel for as long as the ECU runs on;
+what its flash holds is the matter of **The save a clear owes** below. The only memory that decides anything about a
+clear is each table's cool-down and that "off"; the session's records of its clears
 are for Details only.
+
+[tag:ve_same_run] **The tab's own commands and the ECU they are for.** The trims' reset, a trim cell's 0, a
+keep-armed write and the trims' save go over the link from the tab itself, not through Tuning. Each waits its turn on
+the link's thread, where the ECU can be another one by then, or the same one after a restart, which runs its burned VE
+and its stored trims. So each carries an `EcuRun`, the connection and the count of restarts when it was asked for on
+the Swing thread. Right before it is sent `lasts()` is asked again on the link's thread, and a command of a run that
+is over is not sent. When the answer comes it is asked once more on the Swing thread: the OK of a reset or a save and
+the answer to a keep-armed write count for nothing then. A trim cell's 0 that was sent stays sent whatever came after,
+as its save is owed. A trim read of another connection answers null; a restart is left to its caller, because
+`Proof.restarts()` also rises with every live frame that shows a load of the stored trims pending. A trim cell's 0 and
+a keep-armed write also ask the permissions there (`LiveEcu.mayWrite`): Tuning's Manual write mode, through the
+volatile copy `manualNow` that a listener keeps, a tune review, and a remote owner of the link
+(`canEditRemoteTune()`). The reset and the save do not ask for Manual write mode or a review, because they finish what
+is begun, and a move that stops between its two halves leaves the fuel wrong; while a remote owner has the link,
+`executeCommand` refuses both, which counts as no answer. After each window and question (Move trims, Apply, finishing
+an owed move, the unproven load, Restore starting VE) the run of before it must still last, or the tab changes nothing
+and says so (`ECU_CHANGED`, for Restore `OTHER_ECU`); where no trims decide, the same connection is enough, unless a
+restart is proven on it ([tag:ve_ecu_restart]). A restart
+counts from the first live frame that shows it. Live VE writes, Restore, Apply and Burn go through Tuning, which
+compares the connection itself (`sameLiveConnection`).
 
 [tag:ve_trim_clear_save_owed] **The save a clear owes.** The zeros of a clear are in the ECU's RAM only, and its flash
 holds the old trims until it saves (`ltftwrite`; nothing is saved at power-off or with a burn). Meanwhile live tuning
@@ -1464,18 +1684,21 @@ saved, the next key cycle puts the old trim on top of it, and the cylinder runs 
 lean). Old trims on the old VE are safe, and so are zeros on either VE. So `VeTrimClearSave`, which belongs to the pane
 and outlives clear and session, owes the save from the first 0 that may have gone out until the ECU took a save command
 sent after the last one, however the clear ended: read-back failed or late, Stop, a pause, an engine stop, the setting
-switched off, a lost link. What is owed is kept in memory only: a tab or console that closes makes at most one last try,
+switched off, a lost link. It is owed to the ECU of that session ([tag:ve_trim_debt_ecu]): another one, or one that has
+not told yet who it is, is not asked to save, and its trims say nothing about the zeros.
+What is owed is kept in memory only: a tab or console that closes makes at most one last try,
 burns nothing and does not wait for the answer, and a console that starts again knows nothing of it. The save goes out
 as soon as no VE write goes first (`Facts.free`), live or stopped, with the tab hidden and in Manual write mode too, as
 a save changes no tune; at most that one short command is ahead of a VE write. Without an answer in 3.5 s the tab asks
 again after 5, 10, 20, 40 and then every 60 s.
 
 Every Burn of the tab (Stop, Restore starting VE, "Burn to ECU") waits for that save first
-(`VeAutotunePane.trimSaveFirst`), usually some tenths of a second and at most 3 s, as long as the command queue gives
-the ECU to answer. Then the Burn goes without it and the save stays owed; a save that went out later, or whose answer
-comes later, lands after the Burn. The one exception is a VE that trims were moved into and that is not burned yet
-(`VeAutotunePane.movedUnburned`, [tag:ve_trim_move]): saved first, a key cycle would bring back the VE from before the
-move without its trims, so there the Burn goes first and the save follows it. Tuning's own Burn knows nothing of the
+(`VeAutotunePane.trimSaveFirst`), usually some tenths of a second and at most 3 s. Then the Burn is asked for without
+the answer and the save stays owed. Save and Burn go over the link in the order they were asked for, so a save asked
+for before the Burn is sent before it also then; only one asked for later lands after it. The one exception is a VE
+that trims were moved into and that is not burned yet (`VeAutotunePane.movedUnburned`, [tag:ve_trim_move]): saved
+first, a key cycle would bring back the VE from before the move without its trims, so there the Burn goes first and
+the save follows it. Tuning's own Burn knows nothing of the
 save.
 
 Start pressed while the Burn of a Stop waits for the save keeps that Burn (`beginLive`): it goes when the save is
@@ -1483,7 +1706,8 @@ answered or the 3 s since that Stop are over, with what live tuning wrote until 
 begins does not hold it past them. Another Stop starts the 3 s anew, as its session may have cleared more trims. Where
 the link goes during the wait the Burn stays owed: the same ECU gets it on the next link, after the save or after the
 full 3 s there, also where it lacks the last write (`owedVeHere`); an ECU that restarted meanwhile runs its burned VE
-again and gets none. A Burn sends the whole working tune, so it is every Burn asked for so far (`burnNow`): Stop and the
+again and gets none, and another ECU gets none either once it told its name, for which the Burn waits within the same
+3 s ([tag:ve_burn]). A Burn sends the whole working tune, so it is every Burn asked for so far (`burnNow`): Stop and the
 button together burn once, and only a Burn that still waits for the last write of a stopped session or of Restore goes
 out after it. Closing the tab or the console drops a Burn that Stop still owes (it waits for the last write or for the
 save): the ECU's flash keeps the VE it had, and the console's exit question offers the Burn. Burning at once there could
@@ -1497,9 +1721,11 @@ to save. If a changed VE was burned meanwhile, the line says that the old trims 
 after Restore starting VE: the cell the clear was for is lean with them on that VE too. It says to press Start, which
 clears them again, or with the setting off (`Facts.clears`) to switch it on first; while a session runs (`Facts.live`)
 it says nothing of Start, as the button reads Stop. It stays until a Start with the setting on or until a read shows
-them gone. "Took the command" is all the console knows: where the storage is not ready (USB holding the SD card) an
-acknowledged save may never land, and nothing on the main screen says so; live tuning clears the trims again where a
-cylinder reads lean, and Details shows "the ECU did not keep the clear" until the next Start.
+them gone. The save is sent once per try, on the run of the ECU it was asked for, and only that ECU's own OK, heard
+while the run lasts, counts ([tag:ve_same_run]). The OK means that the command arrived, not that the flash was
+written: where the storage is not ready (USB holding the SD card) an acknowledged save may never land, and nothing on
+the main screen says so; live tuning clears the trims again where a cylinder reads lean, and Details shows "the ECU
+did not keep the clear" until the next Start.
 `VeTrimClearUnsavedTest` runs each ending, the burn and a key cycle on `VeTrimRide`, whose ECU has a flash;
 `VeTrimClearSaveTest` has what is owed.
 
@@ -1522,10 +1748,11 @@ on, the trims paragraph of **What Start does** says the trims are counted and en
 `VeLeanRescueDynoTest` runs it on `VeLiveDyno` with a key cycle that loads the trims the ECU's flash holds;
 `VeLeanRescuePaneTest.aRicherUploadNeverWaitsBehindTheClearOnTheLink` proves on one shared serial link
 (`VeApplySequenceTest.FakeEcu.Link`) that an upload adding fuel reaches the ECU at most one request piece later than
-without the clear, with the clear reading, writing, reading back or saving, also across a reconnect. In the console
-the save does not go over that link but over the command queue (`CommandQueue.write`), whose own thread sends the one
-short text command when it gets to it, without asking again whether an upload waits: at most that one command can go
-out ahead of an upload that just became due. The fakes take a cell write as the bytes and offset sent, decoded as the
+without the clear, with the clear reading, writing, reading back or saving, also across a reconnect. The save takes its
+turn on that link as one short command (`LiveEcu.saveTrims`), so at most that one command can go out ahead of an
+upload that just became due. It does not go through the console's command queue (`CommandQueue.write`), which sends a
+text command over whatever link is up when its turn comes and confirms it also where the link closed without an
+answer. The fakes take a cell write as the bytes and offset sent, decoded as the
 console reads the trims (`FakeEcu.landed`), so the tests' "only 0 into a negative cell" checks what is sent.
 
 [tag:ve_trim_clear_loop_off] **The clear with closed loop held off.** While the suspend is kept, or with closed loop off
@@ -1830,26 +2057,60 @@ gets the defaults once: the settings and **What Start does** show the limits in 
 are saved with the key and kept. A stored set with only some of the six values keeps those values and takes the
 defaults for the rest, as long as the six together still fit; a set that does not fit gives the defaults.
 
-**Keeping data.** Collected data survives tab switches, pauses, dropouts and reconnects to an ECU with the same INI
-signature and tune. A new link is judged by the tune it read from the ECU, not the working tune: the link is
+**Keeping data.** Collected data survives tab switches, pauses, dropouts and reconnects to the same ECU with the same
+INI signature and tune. An ECU that told that it is another one loses the data and the locks, also with a copied tune
+([tag:ve_trim_debt_ecu]). A new link is judged by the tune it read from the ECU, not the working tune: the link is
 published before it has read the tune and Tuning adopts it later, so the pane waits silently until the link has it
-([tag:ve_autotune_new_link]). `VeTuneChange`: VE cell edits clear those cells and their neighbours, and points
+([tag:ve_autotune_new_link]). An ECU that restarted on a link that stayed up counts as the same one, also where its tune
+lacks VE cells that were not burned ([tag:ve_ecu_restart]). `VeTuneChange`: VE cell edits clear those cells and their neighbours, and points
 around them are not learned until ECU RAM holds the edit; `KEEP` groups (ignition, dwell, idle with the coolant idle
 position table `cltIdleCorr` but not the coolant idle target RPM, ETB, fans, Lua, some outputs, names, O2 heater forcing and the lambda smoothing factor, which feeds only the
 smoothed lambda channels) and bytes no INI field covers keep everything; the target table keeps everything only where
 the ECU reports `targetLambda`, which each point was judged against (the edited table is the fallback without it, and
 the data line says "Collected data kept: the target table changed. Each reading was judged against the target the ECU
 had at that moment."); display units and any other setting clear all
-data with a reason. Reset asks first above 30 s of steady data. Restore starting VE, when Start finished a move or
-trims came back, reads the trims first: the moved trims back mean the VE from before the move; cleared trims, or no
-restart seen, mean the starting VE; anything else writes nothing. After a move that began since the session
-[tag:ve_restore_after_move] applies instead.
+data with a reason. Reset asks first above 30 s of steady data. Restore starting VE reads the trims first when Start
+moved them, when live data showed a restart of the ECU in the session, or when trims moved before Start may be back: the
+trims that Start moved back mean the VE from before the move; moved trims that are back otherwise mean the VE that gives
+the fuel of Start with them ([tag:ve_restore_after_move]); cleared trims, or no restart seen, mean the starting VE;
+anything else writes nothing. A link that was only lost is no such restart: on the new one a frame has to say that the
+ECU loads its stored trims, or that the load failed and the engine has not run there, with an uptime that did not go on.
+After a move that began since the session [tag:ve_restore_after_move] applies instead.
 
 **Table.** RPM runs across and high load is on top whatever orientation Tuning uses, so marks, the trail and pulls
-read the same on every bike. A grid follows the cells being fed except for 5 s after a hand scroll or selection;
-scrolled sideways, a column partly under the load axis or cut at the edge shows no number, so a cut value never
-reads as another. Locks are keyed by the table field and last until the console closes or an ECU with another tune
-or INI connects. Colours: `Console.VeAutotune.richer`, `leaner`, `data`, `done`.
+read the same on every bike. A grid follows the cells being fed except for 5 s after a hand scroll, a selection or a key
+that moves in the table, also where the key changes nothing at an edge; scrolled sideways, a column partly under the
+load axis or cut at the edge shows no number, so a cut value never reads as another. Locks are keyed by the table field
+and last until the console closes or another ECU ([tag:ve_trim_debt_ecu]) or one with another tune or INI connects; a
+proven restart of the ECU keeps them ([tag:ve_ecu_restart]). Colours: `Console.VeAutotune.richer`, `leaner`, `data`,
+`done`.
+
+[tag:ve_arrow_keys] **Keys in the table.** They select cells; none but L changes anything, no cell is ever edited here,
+and nothing that runs hears of them. The arrows are the look's own `JTable` keys, with Shift for more cells. L and Lock
+cells act on the selected cells, so no key may leave the frame on another one (a second Ctrl+click with the mouse still
+can). Three things see to that: Ctrl with an arrow is bound to what the arrow does alone, Ctrl+Space and Ctrl+\ to
+"none", because FlatLaf parts the frame from the selection there; `Grid.changeSelection` scrolls the cell clear of the
+load axis that stays at the left edge (not inside a mouse event: a click moves nothing under the pointer); and a table
+that does not show counts as none for the lock (`VeTableView.lock`, `updateLock`), so a cell selected in Rear cannot be
+locked while Front shows. The view may still have followed the engine away from the selected cells, or the table came
+with a view of other cells. While the middle of none of them is in sight, clear of the load axis, the key L locks and
+unlocks nothing: it scrolls the cell with the frame into view as an arrow does, or the first selected one where a second
+Ctrl+click left the frame on a cell that is not selected, and the view stays there as after a move by hand
+(`VeCellGrid.showsSelection`), so the next L acts on what the tuner sees. A locked cell is never corrected, so one
+locked unseen could stay lean. The button Lock cells acts at once. Home/End and Ctrl+Home/End are bound as in
+Tuning's tables; FlatLaf has them the other way round. They all stand in the table's own map for
+`WHEN_ANCESTOR_OF_FOCUSED_COMPONENT`, where the look has its keys: "none" in the map for `WHEN_FOCUSED` would not keep
+the look's action from running. `getToolTipText()` without an event is the hover text of the cell with the frame, which
+Swing shows with Ctrl+F1; the next key closes it. With two tables side by side the keys stay in one and Tab goes to the
+other. A click on Rear, Front, Both, a view or Lock cells leaves the keyboard in a table that has it
+(`VeTableView.leaveKeyboard`); from anywhere else the button takes it, so a limit being typed in a filter field counts,
+and the keyboard does not stay at Stop, which Enter presses. Where the click, or a smaller window, hides the table that
+has it, `VeTableView.arrange` gives it to the table that shows, at the same cell unless cells are selected there
+already; AWT would give it to some other control. That is no move by hand, so the new table follows the engine at once.
+"Show" on the result card takes the keyboard itself, as every button there. The selection lasts through refreshes, live
+tuning's writes and every view, not through a new set of tables. With the keyboard on a switch the arrows choose the
+next segment, as a click does (`VeTableView.segment`). `VeArrowKeysTest`; the keyboard itself needs a screen, so there
+`keyboardTo` notes which table gets it.
 
 **Table look.** `VeCellGrid` sizes from its scroll pane's own size (not the viewport extent, which depends on the
 scroll bars shown before): rows share the height (a JTable row height includes the line between rows; the remainder
@@ -1988,7 +2249,8 @@ data and so the Done marks; Reset data and closing the console end them, and aft
 until this session has measured it. Only touched is kept between sessions: `VeCellMemory` keeps it in the settings
 under `ve_autotune/cell_marks`, one child per ECU identity and VE field, at most `MAX_ECUS` (20) ECUs, the least
 recently used going first. The identity is a 16 hex digit SHA-256 prefix of the configuration image's
-`device_uid1..3` (the chip id the firmware puts there), where that is zero of the tune's `vinNumber`, where there is
+`device_uid1..3` (the chip id as the tune has it: mostly 0, and another ECU's where that one's tune was loaded; who the
+ECU itself is, tells [tag:ve_trim_debt_ecu]), where that is zero of the tune's `vinNumber`, where there is
 none `shared`; so ECUs with neither chip id nor VIN, and bikes that share a VIN, share one touched list, and
 connecting the other one clears it: its VE differs from the stored values, which drops the marks (on boards that
 report no chip id the marks follow the VIN in the tune: a VIN edit leaves the old list behind). The stored set holds no value that names the
@@ -2209,7 +2471,9 @@ the tune changed outside live tuning, the end counts what the session changed an
 holds now (`VeLiveSession.heldChanges`): "The VE no longer holds these changes." or "The VE no longer holds all of
 these changes."; so does a result after Stop once a new link brings an ECU with another tune. Where live tuning ends on
 a new connection whose ECU runs the VE burned last instead of the session's, the end says that the ECU restarted and
-how many cells not burned are gone (`VeAutotunePane.lostWithRestart`). After several writes the words are the same
+how many cells not burned are gone (`VeAutotunePane.lostWithRestart`). After a restart the live data proved
+([tag:ve_ecu_restart]) it says so whatever the tab knows as burned, and names only unburned changes of the tune where no VE
+cell is gone (`RESTARTED`). Otherwise, after several writes the words are the same
 whether Tuning takes the ECU's tune before or after the tab's next look. After only one write they depend on that order:
 the session can also go on, say "0 cells changed" and write again from the VE the ECU runs. Words only; with a move of the trims that was not burned, or one made at
 Start, the end keeps its other words. The key-off sentence
@@ -2238,7 +2502,8 @@ back: the Burn sends the working tune to the RAM first, that write and any other
 VE with no session live always burns once the ECU took its write; in Manual write mode both wait for Auto. An edit, Undo
 or a loaded tune that changes the VE while a Burn is still owed drops that Burn (`VeAutotunePane.burnWhenTaken`, and
 `tuneChanged` in a session started meanwhile): none of them ever sends one. The tab's "Burn to ECU" button is on whenever
-the ECU is connected, its tune is read and taken in, and no Burn runs (`VeAutotunePane.mayBurn`), live or stopped, and
+the ECU is connected, its tune is read and taken in, no restart is proven on the link ([tag:ve_ecu_restart]) and no Burn
+runs (`VeAutotunePane.mayBurn`), live or stopped, and
 live tuning runs on through the link's silence. A link counts as connected from the moment its port opens, while the
 working tune is still the one of the ECU before: until the tab has seen the new ECU's tune and Tuning has taken it in
 (`VeAutotunePane.tuneUnread`), the button and Restore are off, and an owed Burn waits. Tuning alone knows the second:
@@ -2251,26 +2516,34 @@ restore point, and gives "The connected ECU's tune is not taken in yet." to the 
 Write and Discard have no such check. Where Tuning ends with the tune of a link that is gone (its question about offline
 edits answered after the ECU came back over a new link), the button and Restore stay off, without a reason on screen,
 until the ECU connects again. The tab looks by its own 100 ms timer, which goes on while the tab is hidden as long as a
-Burn is owed; Tuning tells it nothing. The not-burned line compares VE tables and can be wrong about the ECU's flash, so it only
-words the state: neither the button nor these Burns ask it. Nothing else burns: not a session that ends by itself, not
+Burn is owed or in doubt ([tag:ve_ecu_restart]); Tuning tells it only of a Burn the ECU took. The not-burned line
+compares VE tables and can be wrong about the ECU's flash, so it only words the state: neither the button nor these
+Burns ask it. Nothing else burns: not a session that ends by itself, not
 Reset data, not closing the tab, not Apply, not a reconnect. An ECU with another tune that connects before a Burn that
-Stop or Restore owes went out gets none; the same ECU gets it once its tune is read and taken in. While a move of the trims is half
-done ([tag:ve_trim_move], `VeTrimDebt.moving`) nothing burns, the button is off, and the lines and the button's tooltip
-say to finish the move first. That holds only for a record of this firmware and these VE tables
-(`VeAutotunePane.burnRefused`), also while the tune's trim correction is switched off; a Burn leaves another ECU's
-half-done record as it is. Moved trims whose clear is not saved do not hold a Burn back. The not-burned line (bold, one line always
+Stop or Restore owes went out gets none; the same ECU gets it once its tune is read and taken in and the ECU told who it
+is ([tag:ve_trim_debt_ecu]). For the name the Burn waits at most `BURN_WAITS_SECONDS` (3 s), the time it also gives the
+save of the trims, and then goes out: a link without live data loses no Burn. So another ECU gets that Burn only where
+it runs the VE the Burn is owed for, or that VE without the last write, and tells no name in that time. A Burn asked for
+on the link there is never waits for the name. While a move of the trims is half done ([tag:ve_trim_move],
+`VeTrimDebt.moving`) nothing burns, the button is off, and the lines and the button's tooltip
+say to finish the move first. That holds only for a record of this ECU ([tag:ve_trim_debt_ecu]), this firmware and these
+VE tables (`VeAutotunePane.burnRefused`), also while the tune's trim correction is switched off; a Burn leaves the
+record
+of another ECU or firmware as it is, half done or not. Moved trims whose clear is not saved do not hold a Burn back. The
+not-burned line (bold, one line always
 kept) says "N cells not burned yet. Stop or Burn to ECU keeps them." while live and "... Press Burn to ECU to keep
-them." otherwise; after a Burn it reads "Burned" until a later write. A live write counts from when it is sent,
-not from when it is confirmed, as soon as the line would read "Burned" otherwise: the ECU may hold it while its answer is
-out or lost, or the link is gone. After a Burn the line also needs the ECU's RAM, as the console knows it, to hold the burned VE (`VeAutotunePane.lastRam`):
-an Undo back to the burned VE reads "not burned yet" until the ECU took it (Manual write mode holds
-it back). An Undo over a live write whose answer is out counts that write until the link's thread is past it, or until
-the ECU is back where the link went meanwhile (`VeAutotunePane.writeReplaced`). While Restore's write is on its way the
-line never reads "Burned": it counts what the console's copy of the RAM still holds beyond the burned VE, and is empty
-where that is nothing. A new connection to an ECU with another tune keeps the VE burned last to compare with: the ECU may
-have kept its power and run cells its flash lacks, while Tuning held an edit it had not got. Another ECU with the same
-INI, or one that restarted on a VE the tab does not know as burned, can therefore read "not burned yet" until one Burn.
-With the engine stopped and cells not burned the
+them." otherwise; after a Burn it reads "Burned" until a later write, or until a restart of the ECU, or the end of the
+link before the next live data, leaves the Burn in doubt ([tag:ve_ecu_restart]). A live write counts from when it is
+sent, not from when it is confirmed, as soon as the line would read "Burned" otherwise: the ECU may hold it while its
+answer is out or lost, or the link is gone. After a Burn the line also needs the ECU's RAM, as the console knows it, to
+hold the burned VE (`VeAutotunePane.lastRam`): an Undo back to the burned VE reads "not burned yet" until the ECU took
+it (Manual write mode holds it back). An Undo over a live write whose answer is out counts that write until the link's
+thread is past it, or until the ECU is back where the link went meanwhile (`VeAutotunePane.writeReplaced`). While
+Restore's write is on its way the line never reads "Burned": it counts what the console's copy of the RAM still holds
+beyond the burned VE, and is empty where that is nothing. A new connection to an ECU with another tune keeps the VE
+burned last to compare with: the ECU may have kept its power and run cells its flash lacks, while Tuning held an edit it
+had not got. Another ECU with the same INI, or one that restarted on a VE the tab does not know as burned, can therefore
+read "not burned yet" until one Burn. With the engine stopped and cells not burned the
 first cell box's band reads "Burn now: N cells not burned" and the line takes the action colour. A Burn that fails or
 cannot be sent changes nothing on screen: its reason goes to the message log, and it is not tried again by itself.
 The tab's Burn is the toolbar's job (pending uploads first, on the link's own thread) except for the packet itself:
@@ -2350,8 +2623,8 @@ cards would jump while live data comes in. Ask for the measure of the arrangemen
 (`VeStatusStrip.columnHeight`, `stripHeight` and `inlineHeight`, `VeCockpit.columnFloor` and `sideFloor`,
 `VeMessageArea.leastHeight`; `VeTableView.usualChoicesWidth`, whose cylinder buttons count without their counts, and
 `leastChoicesWidth`, whose buttons count with the longest ones). Messages, warnings, the checklist and the result card
-are no part of it either. The actions row is: it can take or lose a line at Start and at Stop, which can move the cards
-once at that click.
+are no part of it either, and neither is the note about tables that are not learned. The actions row is: it can take or
+lose a line at Start and at Stop, which can move the cards once at that click.
 [tag:ve_few_rows] Where the strip leaves fewer than `FEW_ROWS` rows (a 1280x720 screen at 150 %, whether the console or
 Windows scales), the cards go over the table also when the choices do not fit beside the narrow column: the choices then
 lie above both (`VeTableView.bar`), and the checklist and the result card stand under them. The cards stay in the strip
@@ -2383,8 +2656,14 @@ kept lines for live tuning's state and the session line where the table has rows
 the others: they take lines only while they have text) and grow without moving the table's top
 edge; each area keeps the most lines it took at its present width, and the lines of the text to come
 (`VeAutotunePane.comingText`: right after Stop, and when the result card closes), so a line that comes or goes at Stop
-or with the table shown moves nothing ([tag:ve_fixed_status_height]). The result card is the one thing that moves the table at Stop, on purpose; OK gives the
-room back. The checklist card
+or with the table shown moves nothing ([tag:ve_fixed_status_height]). Last comes the note about tables that are not
+learned ([tag:ve_not_learned_note]), in an area of its own because it can stand there for good: it neither cuts the
+other messages nor is cut by them, and where it shows it is whole, also for both tables in a narrow pane. It is left
+out where the pane leaves fewer than `LOW_ROWS` table rows beside the column or under the strip, so on every low
+screen, and where the table would have fewer than `FEW_ROWS` rows with it,
+which the open checklist can cause before Start. A note that goes while nothing runs gives its lines back to the table;
+in a preview or live they stay free, as those of the other areas do. The result card is the one thing that moves the table at Stop, on
+purpose; OK gives the room back. The checklist card
 sits above the table and never covers the table's choices or the messages: short of room it scrolls inside, with
 "What Start does", "Don't show again" and Hide on its caption row; "How to ride" moves into that row over its sentences
 where it fits there, which saves a line. Under both columns stand the lines to know before Start at the full width, each
@@ -2395,9 +2674,12 @@ checks" and Hide. At 1366x768 and 100 % all rows of a 16-row table then show in 
 font such as DejaVu Sans the line costs a row or two. A preview has a line of its own that says that it
 writes nothing. A check that fails for `OPEN_SECONDS` (1 s) opens the card, so a reading that comes and goes moves no table;
 a setting that is wrong (`Item.setting`: Manual write mode, closed loop without the suspend setting) opens it at once. The
-card also stays open while Start would refuse for a reason that is no check of the list, because the line says to press
-Start: `VeAutotunePane.liveProblem`, and `moveOwed`, a move of the learned trims that Start has to finish first and
-cannot with the engine running ([tag:ve_trim_move]) or while the ECU still loads its stored trims ([tag:ve_trim_load]).
+wideband check leaves out a table that cannot be learned while another one can: a bike with only the other table's
+wideband then passes, with "Wideband ready:" and the cylinder's name. The card also stays open while Start would refuse
+or wait for a reason that is no check of the list, because the line says to press Start:
+`VeAutotunePane.liveProblem`, and `moveOwed`, a move
+of the learned trims that Start has to finish first and cannot with the engine running ([tag:ve_trim_move]) or while the
+ECU still loads its stored trims ([tag:ve_trim_load]).
 What only the trim read of the press itself can show (the read fails, the tune changes meanwhile) Start says then. While
 that read or Apply's is out the card stays as it is, however slow the link: no check has failed. "Show the checks" and
 How it works open it until "Fold the checks", Hide or Start, How it works also after "Don't show again" was ticked. Looks at the
@@ -2440,7 +2722,8 @@ data and Move trims (it is bound to "none" on each), and a click on a button of 
 tab opens, when a dialog closes, and when the button or field that had it goes off, so a tap on the space bar could stop
 live tuning, burn, or write. Alt with the letter, Tab, Enter on a focused button and a screen reader's press work. A click
 takes the keyboard from no filter field either, so every button of that row takes a limit still being typed first
-(`takeTypedFilters`). `VeSpaceKeyTest`.
+(`takeTypedFilters`). `VeSpaceKeyTest`. The switches and Lock cells above the table are another case
+([tag:ve_arrow_keys]).
 [tag:ve_start_at_once]: Start opens no window and asks nothing, except about VE tables changed since an owed
 trim move. It tunes every VE table that can be learned; there is no way to choose them.
 `VeLiveWindow.Chooser` is a test seam: the console's own, `EVERY_TABLE`, returns the tables that can be learned, and only
@@ -2457,29 +2740,63 @@ press while Start's own trim read is out does nothing (`startReading`). `applyRe
 set for the reads of Move trims and Apply, where Start refuses with the reason. Preview only pressed during that read
 drops the Start (`dropStartRead`): the last press wins, and the answer starts nothing. A console or tab closed during
 that read starts nothing either; a hidden tab keeps listening until then. The tables are checked again after a
-test's chooser, before the "no table" answer, so a table that can no longer be learned is named with its
-reason.
+test's chooser, before the "no table" answer. Where no table can be learned, Start says so and points to Details, which
+has the reason of each table at every size of the pane (`NOTHING_TO_LEARN`).
 [tag:ve_result_card]: the result card (`VeResultCard`, its texts from `VeSessionResult`) stands in the checklist's place
 and waits while that one shows. Only the Stop button's own path opens it (`VeAutotunePane.stopLive`, once the Burn
 is asked for, which goes out after the last write); a session that ends in any other way gives none. Its numbers are the
 To do view's looks (`VeTableCells.Table.need`), counted again at each `refresh()`, and it asks for no proposal; "Next:" names the looks that still have cells. "Look at
 these first" comes from the cells `VeLiveSession.summary()` counted at the session limit at Stop (`limitCells()`) and
 stays the same until the card closes.
-OK, a Start that got through or that waits for an owed trim move, Preview only, a Restore that was sent and every
-rebuild of the tables (`configure`) close it; a lost link, a burn, a hand edit, Undo and a cancelled Start or Restore do not. Its height is its own height, less
-where the table's choices and first row need the room, and never less than its title row and one line; the rest scrolls
-inside, and it takes no part in the choice of the arrangement. "Show" switches to the To do view and outlines the line's
-cells, for the second line only Still off and Ride more, not those with no data yet; it is off where the line has none.
-The outline (`VeCellGrid.paintOutlines`) covers nothing a cell shows: it is cut around the value and at the squares
-of the shape or fill circle and the badge (`VeCellMarks.cutOut`), and leaves the outermost line to the done and changed
-frames. "Show" never selects any, so Lock cells does not act on them, and it scrolls only after the tables are laid out. A
-`RuntimeException` in any of its steps drops the card and goes to the log.
+OK, a Start that got through or that is finishing an owed trim move, Preview only, a Restore that was sent, Reset
+data, another ECU (also where its readings were cleared before Stop) and every rebuild of the tables (`configure`: a
+move of the trims, a setting that clears the data) close it; a lost link, a burn, a hand edit, Undo, a cancelled Start
+or Restore and a Start that waits for the ECU's trims to load do not. Its height is its own height, less where the
+table's choices and first row need the room, and never less than its title row and one line; the rest scrolls inside,
+and it takes no part in the choice of the arrangement. "Show" switches to the To do view and outlines the line's
+cells, for the second line only Still off and Ride more, not those with no data yet; it is off where the line has
+none. The outline (`VeCellGrid.paintOutlines`) covers nothing a cell shows: it is cut around the value and at the
+squares of the shape or fill circle and the badge (`VeCellMarks.cutOut`), and leaves the outermost line to the done
+and changed frames. "Show" never selects any, so Lock cells does not act on them, and it scrolls only after the tables
+are laid out. A `RuntimeException` in any of its steps drops the card and goes to the log.
 `VeSessionResultTest` covers the texts, `VeResultCardPaneTest` the card in the pane.
 On the dark theme the quieter buttons use the `veAction` style class so
 a disabled one reads as disabled. The table's own cell paint, fonts and marks are `VeCellGrid`'s; the cockpit only
 reads its steadied aim (`VeCellGrid.steadyAim`, see below), colours, texts and sizes (`readableWidth`, `heightFor`).
 `VeCockpitTest` covers the arrangements, the fixed table top, open Settings, the checklist's room, the card texts, the
 target per shown table through the chooser's own event and the counts.
+
+[tag:ve_session_report] "Save report" in the card's title row saves the session as a spreadsheet file (CSV), a line
+per cell of every table live tuning could write in it (`VeSessionReport`). Start VE is `VeLiveSession.veAtStart`,
+which nothing moves; `startFuel` is no start VE, because a hand edit moves it. End VE is what the tables hold, so what
+the ECU was seen to run, not what was asked for; Change % is the one from the other. The AFR error, the seconds and
+the state are the views' own (`VeTableCells`), so no proposal is asked for; a cell without a number, such as one
+written moments before Stop, has an empty error, never 0. The note says what the numbers cannot: typed in by hand, at
+the session limit at Stop, an error that is only "at least" that much ([tag:ve_range_edge]), and a last write the ECU
+never confirmed.
+The report is taken at every `refresh()` after Stop until nothing of the session is on its way any more: the last
+write confirmed, the last readings judged and in the cells (`takeReport`). A lost or another connection, a restart of
+the ECU, an edit of the VE (`editedAfterStop`) and `SETTLE_SECONDS` end the wait too. Then it never changes, and only
+then Save report is on. It holds its session, and is filled from no other; whatever closes the card drops it, and
+where Stop opens no card (a session that ends by itself) there is none. An Undo or a restart after Stop is not in it:
+the file tells what the session left. A `RuntimeException` in the report costs the report alone and goes to the log
+(`reportGuarded`); the card stays.
+Excel splits lines at the computer's list separator and reads numbers with the computer's decimal mark: "5.7" is a
+date where 5,7 is a number. So the file has a decimal comma and semicolons where the computer's region writes a
+decimal comma (`Locale.Category.FORMAT`), else a point and commas, and starts with the line "sep=;" or "sep=,". Excel
+and the import window of LibreOffice take the separator from that line, whatever the computer's list separator is;
+LibreOffice shows the line as the first row. A number format the user changed by hand on the computer is not seen:
+Java knows only the region.
+The file is written on a thread of its own, beside its place first and then moved there in one step, so a failed save
+leaves no half file and the old one as it was. The file beside it is made as any new file (`.ve-report_1.tmp`, the next
+number where that is taken), never as a temporary one, which only its owner could read; so the report has the rights of
+a new file, also over an old one. The EDT only asks for the name; a Start that waits for the trims to load ends then,
+because nobody can press Stop under that window. Saved, cancelled or failed is a line under the table, no window; a
+folder of that name counts as failed and asks nothing. Where a Start ended, "Live tuning did not start. Press Start
+again." comes after that line, unless Start was pressed since. A line that came after the press, such as a restart's,
+stays, and the report's comes after it (`reportNote`); both go with the next note. The window opens where the last
+report went, else in the tune files' folder (`TuneFileFolder`), which a report does not change. `VeSessionReportTest`
+reads the text back as both kinds of computer do; `VeSessionReportPaneTest` has Stop to the file.
 
 [tag:ve_both_done] With two VE tables a done cell's band speaks for both cylinders (`VeBothCells`, called from
 `VeCockpit.targets`; display only, and an exception in it leaves the cell's own words). It acts only where the cell's own

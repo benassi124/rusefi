@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.JButton;
+import javax.swing.JTable;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.awt.Container;
@@ -87,6 +88,11 @@ class VeBurnWireTest {
         synchronized void reset(byte[] image) {
             System.arraycopy(image, 0, ram, 0, ram.length);
             System.arraycopy(image, 0, flash, 0, flash.length);
+        }
+
+        /** The ECU lost its power for a moment: it runs what its flash holds. */
+        synchronized void restart() {
+            System.arraycopy(flash, 0, ram, 0, ram.length);
         }
 
         /** The ECU's answer to one request; null for none. */
@@ -335,9 +341,10 @@ class VeBurnWireTest {
      * went out as well, so nothing more is written until frames come again.
      */
     private void wroteLive() throws Exception {
+        int before = ecu.writes;
         ticks(lean(), 1);
         press(pane.start);
-        until(lean(), () -> ecu.writes > 0, "a live write");
+        until(lean(), () -> ecu.writes > before, "a live write");
         everyWriteIsTakenIn();
         assertUnburned();
     }
@@ -386,20 +393,41 @@ class VeBurnWireTest {
     }
 
     private void loseLink() throws Exception {
+        linkGoes();
+        onEdt(() -> pane.refresh());
+    }
+
+    private void linkGoes() throws Exception {
         onEdt(() -> {
             wire.close();
             context.getLinkManager().setBinaryProtocolForTests(null);
             ConnectionStatusLogic.INSTANCE.setValue(ConnectionStatusValue.NOT_CONNECTED);
-            pane.refresh();
         });
     }
 
     /** The ECU kept its power, so its RAM: a new connection reads it. */
     private void linkIsBack() throws Exception {
+        linkComes();
+        onEdt(() -> pane.refresh());
+    }
+
+    private void linkComes() throws Exception {
         onEdt(this::connect);
         onEdt(() -> ConnectionStatusLogic.INSTANCE.setValue(ConnectionStatusValue.CONNECTED));
         onEdt(() -> { });
-        onEdt(() -> pane.refresh());
+    }
+
+    /** The looks of the tab's own timer for a moment: none where the hidden tab rests. */
+    private void timerLooks() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            onEdt(() -> {
+                time += VeAutotunePane.TEST_FRAME_SECONDS;
+                if (pane.timer.isRunning()) {
+                    pane.refresh();
+                }
+            });
+            Thread.sleep(10);
+        }
     }
 
     /** Tuning's own button. */
@@ -1673,6 +1701,8 @@ class VeBurnWireTest {
         wroteLive();
         press(pane.start);
         until(null, () -> BURNED.equals(line()), "burned");
+        // The next live data confirms the burn.
+        tick(up(100));
         onEdt(() -> {
             pane.showingChanged(true);
             pane.showingChanged(false);
@@ -1905,5 +1935,681 @@ class VeBurnWireTest {
         } finally {
             onEdt(() -> context.tuneWriteSettings.setManual(false));
         }
+    }
+
+    /** The engine stands and the ECU says how long it is up: nothing is learned from it. */
+    private static Map<String, Double> up(double seconds) {
+        Map<String, Double> frame = frame(METRIC, 0, 100, 1.0, 1.0);
+        frame.put(VeLtftTrims.UPTIME, seconds);
+        return frame;
+    }
+
+    /** The working tune holds another VE than the ECU's flash: live tuning's cells, which nobody burned. */
+    private boolean flashLacksTheTune() {
+        return !Arrays.equals(context.getCurrentConfigurationImage().getContent(), ecu.flash);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The ECU restarts and the link outlives it, as on CAN: it runs the burned VE, without the
+     * cells live tuning wrote. The tab says how many are gone, burns nothing, and Start learns them again.
+     */
+    @Test
+    void anEcuThatRestartsOnALinkThatSurvivesLosesNoCellUnseen() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        wroteElsewhere();
+        int cells = unburnedCells();
+        int writes = ecu.writes;
+        restarts();
+        onEdt(() -> {
+            assertTrue(pane.liveActive(), "nothing is known of the ECU's tune yet");
+            assertTrue(pane.liveState.getText().contains("The connection to the ECU was lost."),
+                pane.liveState.getText());
+        });
+        linkIsBack();
+        ticks(up(2), 0.5);
+        onEdt(() -> {
+            assertFalse(pane.liveActive());
+            assertEquals(VeAutotunePane.restartedUnburned(cells), pane.liveState.getText());
+            assertEquals("", line());
+        });
+        assertFalse(flashLacksTheTune());
+        assertEquals(0, ecu.burnsAsked);
+        assertEquals(writes, ecu.writes);
+        assertEquals(1, reopened);
+
+        wroteLive();
+        press(pane.start);
+        until(up(9), () -> BURNED.equals(line()), "the burn is through");
+        ticks(up(9), 0.5);
+        assertEquals(BURNED, line());
+        assertFalse(flashLacksTheTune());
+        assertTrue(log.isEmpty() && loud.isEmpty(), log + " " + loud);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Stop is pressed after the restart and before the first frame that shows it: the burn of the
+     * freshly started ECU keeps none of the session's cells.
+     */
+    @Test
+    void aBurnOfTheRestartedEcuDoesNotCountForTheCellsItLost() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        int cells = unburnedCells();
+        ticks(up(100), 0.5);
+        ecu.restart();
+        press(pane.start);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        tick(up(1));
+        assertEquals(VeAutotunePane.unburnedLine(cells, false), line());
+        assertEquals(1, reopened);
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertEquals("", line());
+        assertFalse(flashLacksTheTune());
+        assertEquals(1, ecu.burnsAsked, "nothing is sent again");
+        String text = pane.liveState.getText();
+        assertTrue(text.startsWith("The ECU restarted, so it runs the burned VE again. The " + cells
+            + " cells not burned yet are gone."), text);
+    }
+
+    /** [tag:ve_ecu_restart] The same burn, but a frame after it shows that the ECU ran on: it counts. */
+    @Test
+    void aBurnBeforeTheLastFrameOfTheOldRunCounts() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        ticks(up(100), 0.5);
+        press(pane.start);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        restarts();
+        assertEquals(BURNED, line());
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertEquals(BURNED, line());
+        assertFalse(flashLacksTheTune());
+        assertTrue(pane.liveState.getText().startsWith("Stopped."), pane.liveState.getText());
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Stop's burn landed, but the tab was hidden then: no frame told so before the ignition was
+     * switched off and on. The tune read next is the burned one, so nothing is left to burn.
+     */
+    @Test
+    void aBurnThatLandedIsKnownOnceTheTuneIsReadAgain() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        int cells = unburnedCells();
+        ticks(up(100), 0.5);
+        press(pane.start);
+        onEdt(() -> pane.showingChanged(false));
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        assertTrue(ecu.flashIsRam());
+        onEdt(() -> assertFalse(pane.timer.isRunning(), "the hidden tab takes no frames"));
+        ecu.restart();
+        onEdt(() -> pane.showingChanged(true));
+        tick(up(1));
+        assertEquals(VeAutotunePane.unburnedLine(cells, false), line(), "not known yet");
+        assertEquals(1, reopened);
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertEquals(BURNED, line());
+        assertFalse(flashLacksTheTune());
+        assertEquals(1, ecu.burnsAsked);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The tab is hidden right after a restart that lost Stop's burn, and once the console is
+     * connected again the tuner loads the lost VE, into the ECU's RAM alone.
+     */
+    @Test
+    void theLostVeLoadedAgainUnderAHiddenTabIsNotBurned() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        int cells = unburnedCells();
+        byte[] tuned = ecu.ram.clone();
+        ticks(up(100), 0.5);
+        ecu.restart();
+        press(pane.start);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        tick(up(1));
+        assertEquals(1, reopened);
+        onEdt(() -> {
+            pane.showingChanged(true);
+            pane.showingChanged(false);
+        });
+        theLostVeIsLoadedAgain(tuned, cells);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The same with the tab hidden right after the burn, before any live data could show that
+     * restart: it looks on.
+     * @param shows the next live data shows it; else the link goes first
+     */
+    private void theLostVeIsLoadedAgainUnderATabHiddenAtOnce(boolean shows) throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        int cells = unburnedCells();
+        byte[] tuned = ecu.ram.clone();
+        ticks(up(100), 0.5);
+        ecu.restart();
+        press(pane.start);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        onEdt(() -> {
+            pane.showingChanged(true);
+            pane.showingChanged(false);
+        });
+        if (shows) {
+            tick(up(1));
+            assertEquals(1, reopened);
+        }
+        theLostVeIsLoadedAgain(tuned, cells);
+    }
+
+    @Test
+    void theLostVeLoadedAgainUnderATabHiddenBeforeTheRestartShowsIsNotBurned() throws Exception {
+        theLostVeIsLoadedAgainUnderATabHiddenAtOnce(true);
+    }
+
+    @Test
+    void theLostVeLoadedAgainUnderATabHiddenAsTheLinkGoesIsNotBurned() throws Exception {
+        theLostVeIsLoadedAgainUnderATabHiddenAtOnce(false);
+    }
+
+    /** The same over a link the user has to open again, with the tab hidden already while live tuning ran. */
+    @Test
+    void theLostVeLoadedAgainIsNotBurnedOnALinkThatStayedEither() throws Exception {
+        wroteLive();
+        int cells = unburnedCells();
+        byte[] tuned = ecu.ram.clone();
+        ticks(up(100), 0.5);
+        ecu.restart();
+        press(pane.burn);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        onEdt(() -> {
+            pane.showingChanged(true);
+            pane.showingChanged(false);
+            assertTrue(pane.liveActive() && pane.timer.isRunning());
+        });
+        tick(up(1));
+        assertFalse(pane.liveActive());
+        theLostVeIsLoadedAgain(tuned, cells);
+    }
+
+    private void theLostVeIsLoadedAgain(byte[] tuned, int cells) throws Exception {
+        timerLooks();
+        onEdt(() -> assertTrue(pane.timer.isRunning(), "what the burn did is not known yet"));
+        linkGoes();
+        linkComes();
+        timerLooks();
+        onEdt(() -> assertFalse(pane.timer.isRunning(), "known: the hidden tab rests"));
+        assertFalse(flashLacksTheTune());
+        loads(tuned);
+        onEdt(() -> pane.showingChanged(true));
+        ticks(up(9), 0.5);
+        assertEquals(1, ecu.burnsAsked);
+        assertFalse(ecu.flashIsRam());
+        assertEquals(VeAutotunePane.unburnedLine(cells, false), line());
+    }
+
+    /** This tune is the working one, and the ECU has it in its RAM alone. */
+    private void loads(byte[] tune) throws Exception {
+        onEdt(() -> assertTrue(tuning.applyEdit(image ->
+            System.arraycopy(tune, 0, image.getContent(), 0, tune.length))));
+        // The write arrives in pieces.
+        for (int i = 0; i < 300 && !Arrays.equals(tune, ecu.ram); i++) {
+            timerLooks();
+        }
+        assertArrayEquals(tune, ecu.ram);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Only the first tune read after a restart tells of the Burn before it: the lost VE, loaded
+     * again and not burned, is not burned after a link that was lost and came back either.
+     */
+    @Test
+    void theLostVeLoadedAgainIsNotBurnedOnTheNextLinkEither() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        int cells = unburnedCells();
+        byte[] tuned = ecu.ram.clone();
+        ticks(up(100), 0.5);
+        ecu.restart();
+        press(pane.start);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        tick(up(1));
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertEquals("", line());
+        loads(tuned);
+        ticks(up(3), 0.5);
+        assertEquals(VeAutotunePane.unburnedLine(cells, false), line());
+        loseLink();
+        linkIsBack();
+        ticks(up(4), 0.5);
+        assertFalse(ecu.flashIsRam());
+        assertEquals(VeAutotunePane.unburnedLine(cells, false), line());
+    }
+
+    /**
+     * [tag:ve_ecu_restart] On a link that outlives the restart the console's copy of the RAM is of before, so it tells
+     * nothing of the Burn; the tune read over the next link does, whether the Burn was lost or landed.
+     */
+    private void onALinkThatStaysTheNextOneTells(boolean landed) throws Exception {
+        wroteLive();
+        ticks(up(100), 0.5);
+        if (!landed) {
+            ecu.restart();
+        }
+        press(pane.start);
+        until(null, () -> BURNED.equals(line()), "the burn is through");
+        ecu.restart();
+        ticks(up(1), 1);
+        assertEquals("", line(), "not known yet");
+        loseLink();
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertFalse(flashLacksTheTune());
+        assertEquals(landed ? BURNED : "", line());
+    }
+
+    @Test
+    void aBurnLostOnALinkThatStaysLeavesNothingToBurn() throws Exception {
+        onALinkThatStaysTheNextOneTells(false);
+    }
+
+    @Test
+    void aBurnThatLandedOnALinkThatStaysIsKnownOnTheNextOne() throws Exception {
+        onALinkThatStaysTheNextOneTells(true);
+    }
+
+    /** [tag:ve_ecu_restart] The ECU runs what live tuning wrote after the restart too: nobody presses anything. */
+    @Test
+    void aRestartWithEverythingBurnedGoesOnByItself() throws Exception {
+        consoleOpensTheLinkAgain();
+        burnedLive();
+        restarts();
+        linkIsBack();
+        int writes = ecu.writes;
+        until(elsewhere(), () -> ecu.writes > writes, "a live write");
+        everyWriteIsTakenIn();
+        assertTrue(pane.liveActive());
+        assertEquals(1, reopened);
+        assertEquals(1, ecu.burnsAsked);
+        assertTrue(log.isEmpty() && loud.isEmpty(), log + " " + loud);
+    }
+
+    /** [tag:ve_ecu_restart] The VE is burned, another setting of Tuning was not. */
+    @Test
+    void aRestartThatLostOnlyASettingSaysSo() throws Exception {
+        consoleOpensTheLinkAgain();
+        burnedLive();
+        // "Burned" is about the VE only.
+        wordWatched = false;
+        onEdt(() -> assertTrue(editASetting()));
+        until(right(), () -> !ecu.flashIsRam(), "the setting is sent");
+        ticks(right(), 1);
+        restarts();
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertFalse(pane.liveActive());
+        assertEquals(VeAutotunePane.RESTARTED, pane.liveState.getText());
+        String clearedAt = pane.dataState.getText();
+        assertTrue(clearedAt.startsWith("Collected data cleared at ")
+            && clearedAt.endsWith(": the ECU restarted and runs the burned tune again."), clearedAt);
+        assertEquals("", line());
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The cells a restart took back and the cells around them lose their data; all others keep
+     * their readings, and every lock stays, in a session and in a preview.
+     */
+    @Test
+    void aRestartKeepsTheLocksAndTheReadingsOfTheOtherCells() throws Exception {
+        consoleOpensTheLinkAgain();
+        onEdt(() -> pane.tunesForUnitTest().get(0).setLocked(0, 0, true));
+        // Right at a cell far from the ones live tuning changes.
+        Map<String, Double> far = frame(METRIC, 4000, 90, 1.0, 1.0);
+        ticks(right(), 0.5);
+        press(pane.preview);
+        ticks(far, 4);
+        wroteLive();
+        VeAutotune rear = pane.tunesForUnitTest().get(0);
+        double kept = rear.secondsSinceChange(3, 3);
+        assertTrue(kept > 1, "seconds " + kept);
+        restarts();
+        linkIsBack();
+        ticks(up(2), 0.5);
+        assertFalse(pane.liveActive());
+        assertSame(rear, pane.tunesForUnitTest().get(0));
+        assertEquals(kept, rear.secondsSinceChange(3, 3), 0);
+        assertEquals(0, rear.secondsSinceChange(1, 1), 0);
+        assertTrue(rear.isLocked(0, 0));
+        assertEquals(VeAutotunePane.RESTARTED_VE_DATA, pane.dataState.getText());
+    }
+
+    /**
+     * [tag:ve_ecu_restart] A restart that took back a setting as well makes the tab read its tables anew: the tuner's
+     * lock is on the new ones too. Another tune takes it off.
+     */
+    @Test
+    void aLockOutlivesTheTablesOfARestart() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        onEdt(() -> {
+            JTable grid = pane.tableView.grids.get(0).table;
+            grid.changeSelection(grid.getRowCount() - 1, 1, false, false);
+            pane.tableView.lock.actionPerformed(null);
+            assertTrue(editASetting());
+        });
+        ticks(null, 2);
+        VeAutotune before = pane.tunesForUnitTest().get(0);
+        assertTrue(before.isLocked(0, 0));
+        restarts();
+        linkIsBack();
+        ticks(up(2), 0.5);
+        VeAutotune after = pane.tunesForUnitTest().get(0);
+        assertNotSame(before, after);
+        assertTrue(after.isLocked(0, 0));
+
+        loseLink();
+        ecu.reset(otherTune());
+        linkIsBack();
+        ticks(up(9), 0.5);
+        assertFalse(pane.tunesForUnitTest().get(0).isLocked(0, 0), "another tune");
+    }
+
+    /** [tag:ve_ecu_restart] Without a session the tab goes on with the tune the ECU runs, and says so once. */
+    @Test
+    void aRestartWithoutASessionReadsTheTuneAgain() throws Exception {
+        consoleOpensTheLinkAgain();
+        ticks(right(), 0.5);
+        press(pane.preview);
+        ticks(right(), 2);
+        int offset = pane.tunesForUnitTest().get(0).ve.field.getOffset();
+        onEdt(() -> assertTrue(tuning.applyEdit(image -> image.getContent()[offset] ^= 8)));
+        until(right(), () -> !ecu.flashIsRam(), "the edit is sent");
+        ticks(right(), 1);
+        double edited = pane.tunesForUnitTest().get(0).ve.values[0][0];
+        restarts();
+        assertEquals(1, reopened);
+        linkIsBack();
+        ticks(up(2), 1);
+        assertEquals(1, reopened, "once");
+        assertNotEquals(edited, pane.tunesForUnitTest().get(0).ve.values[0][0]);
+        assertFalse(flashLacksTheTune());
+        assertEquals(VeAutotunePane.RESTARTED_VE_DATA, pane.dataState.getText());
+        assertTrue(pane.collect.isSelected(), "the preview goes on");
+        assertEquals("", line());
+        wroteLive();
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Where the console does not open a lost link again by itself (TCP), the session ends and the
+     * tab changes nothing until the user connected again; then it says how many cells are gone.
+     */
+    @Test
+    void onALinkThatStaysNothingIsWrittenOrBurned() throws Exception {
+        wroteLive();
+        int cells = unburnedCells();
+        int writes = ecu.writes;
+        restarts();
+        onEdt(() -> {
+            assertFalse(pane.liveActive());
+            String text = pane.liveState.getText();
+            assertTrue(text.startsWith(VeAutotunePane.RESTARTED), text);
+            assertTrue(text.endsWith(VeAutotunePane.RECONNECT_FIRST), text);
+            assertEquals("", line());
+            assertFalse(pane.burn.isEnabled());
+            pane.notifier = loud::add;
+            pane.start.doClick();
+            assertFalse(pane.liveActive());
+            pane.restore.doClick();
+        });
+        ticks(up(2), 1);
+        assertEquals(Arrays.asList(VeAutotunePane.OLD_TUNE, VeAutotunePane.OLD_TUNE), loud);
+        assertEquals(0, ecu.burnsAsked);
+        assertEquals(writes, ecu.writes);
+
+        // Tuning's own burn there says nothing of the cells either.
+        press(toolbarBurn(tuning.getContent()));
+        until(up(3), () -> ecu.burnsAsked == 1, "Tuning burns");
+        ticks(up(3), 1);
+        assertEquals("", line());
+
+        loseLink();
+        linkIsBack();
+        ticks(up(4), 0.5);
+        assertEquals("", line());
+        assertEquals(VeAutotunePane.restartedUnburned(cells), pane.liveState.getText());
+        assertFalse(flashLacksTheTune());
+        wroteLive();
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Stop's burn waited for Tuning's own when the ECU restarted: on a link that stays it is not
+     * sent once that one is through.
+     */
+    @Test
+    void aBurnThatWaitedIsNotSentAfterARestart() throws Exception {
+        wroteLive();
+        ticks(up(100), 0.5);
+        CountDownLatch gate = new CountDownLatch(1);
+        ecu.burnGate = gate;
+        try {
+            press(toolbarBurn(tuning.getContent()));
+            press(pane.start);
+            ecu.restart();
+            tick(up(1));
+            assertEquals(0, ecu.burnsAsked, "Tuning's is still held");
+        } finally {
+            gate.countDown();
+        }
+        until(up(2), () -> ecu.burnsTaken == 1 && !tuning.isBurnInProgress(), "Tuning's burn is through");
+        ticks(up(3), 1);
+        assertEquals(1, ecu.burnsAsked, "Tuning's alone");
+        onEdt(() -> {
+            assertFalse(pane.burn.isEnabled());
+            assertTrue(pane.liveState.getText().contains(VeAutotunePane.OLD_TUNE), pane.liveState.getText());
+        });
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The frame that shows the restart waits in the queue while a write is due: it is taken in
+     * before anything goes out. Without the restart the same frame lets the write go.
+     */
+    @Test
+    void noWriteGoesOutInTheTickThatShowsTheRestart() throws Exception {
+        wroteLive();
+        ticks(up(100), 0.5);
+        double[] uptime = {105, 1};
+        for (double up : uptime) {
+            onEdt(() -> context.tuneWriteSettings.setManual(true));
+            int before = ecu.writes;
+            ticks(elsewhere(), 4);
+            onEdt(() -> {
+                context.tuneWriteSettings.setManual(false);
+                time += VeAutotunePane.TEST_FRAME_SECONDS;
+                Map<String, Double> frame = elsewhere();
+                frame.put(VeLtftTrims.UPTIME, up);
+                pane.queue.add(new VeAutotuneFrame(time, frame, false, false));
+                pane.refresh();
+            });
+            everyWriteIsTakenIn();
+            assertEquals(up > 1, ecu.writes > before, "uptime " + up);
+        }
+        assertFalse(pane.liveActive());
+        assertTrue(pane.liveState.getText().startsWith(VeAutotunePane.RESTARTED), pane.liveState.getText());
+    }
+
+    /** An Apply that was not burned, of the readings of a preview. */
+    private void applied() throws Exception {
+        onEdt(() -> pane.chooser = (parent, initial, planFor) -> initial);
+        press(pane.preview);
+        ticks(lean(), 12);
+        press(pane.preview);
+        until(lean(), () -> pane.apply.isEnabled(), "the last readings are in");
+        press(pane.apply);
+        until(null, () -> pane.applyState.getText().startsWith("Applied "), "applied");
+        ticks(up(100), 0.5);
+    }
+
+    /** Redo brings the changes of an Apply back after an Undo; the restarted ECU's new connection emptied it. */
+    @Test
+    void whatTookAnApplyBackIsSaid() throws Exception {
+        consoleOpensTheLinkAgain();
+        applied();
+        press(toolbarButton(tuning.getContent(), "Undo"));
+        ticks(up(101), 0.5);
+        onEdt(() -> assertTrue(toolbarButton(tuning.getContent(), "Redo").isEnabled()));
+        assertEquals(VeApplySequence.UNDONE, pane.applyState.getText());
+        press(toolbarButton(tuning.getContent(), "Redo"));
+        ticks(up(102), 0.5);
+        assertTrue(pane.applyState.getText().startsWith("Applied "), pane.applyState.getText());
+        assertEquals(0, reopened);
+
+        ecu.restart();
+        tick(up(1));
+        assertEquals(1, reopened);
+        linkIsBack();
+        ticks(up(2), 0.5);
+        onEdt(() -> assertFalse(toolbarButton(tuning.getContent(), "Redo").isEnabled()));
+        assertEquals(VeApplySequence.LOST, pane.applyState.getText());
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The burn of an Apply is through, and no live data confirmed it: the tune of the next link
+     * shows that the ECU kept it.
+     * @param restarts the ECU restarted after it had burned, on a link that stays; else the link goes
+     */
+    private void theNextLinkConfirmsTheBurnOfAnApply(boolean restarts) throws Exception {
+        consoleOpensTheLinkAgain();
+        applied();
+        press(pane.burn);
+        until(null, () -> VeApplySequence.BURNED.equals(pane.applyState.getText()), "the burn is through");
+        if (restarts) {
+            ecu.restart();
+            tick(up(1));
+            assertEquals(1, reopened);
+        } else {
+            linkGoes();
+        }
+        linkComes();
+        ticks(up(2), 0.5);
+        assertEquals(VeApplySequence.BURNED, pane.applyState.getText());
+        assertEquals(BURNED, line());
+    }
+
+    @Test
+    void theNextLinkConfirmsTheBurnOfAnApplyAfterARestart() throws Exception {
+        theNextLinkConfirmsTheBurnOfAnApply(true);
+    }
+
+    @Test
+    void theNextLinkConfirmsTheBurnOfAnApplyAfterALostLink() throws Exception {
+        theNextLinkConfirmsTheBurnOfAnApply(false);
+    }
+
+    /** [tag:ve_ecu_restart] The first look at the restart is the press of Start: no session begins on the old tune. */
+    @Test
+    void startInTheMomentOfTheRestartDoesNotBegin() throws Exception {
+        consoleOpensTheLinkAgain();
+        ticks(right(), 0.5);
+        ticks(up(100), 0.5);
+        ecu.restart();
+        onEdt(() -> {
+            pane.notifier = loud::add;
+            time += VeAutotunePane.TEST_FRAME_SECONDS;
+            pane.queue.add(new VeAutotuneFrame(time, up(1), false, false));
+            pane.start.doClick();
+            assertFalse(pane.liveActive());
+            assertEquals(Collections.singletonList(VeAutotunePane.TUNE_READ_AGAIN), loud);
+            loud.clear();
+        });
+        assertEquals(1, reopened);
+        linkIsBack();
+        wroteLive();
+        assertTrue(pane.liveActive());
+        assertEquals(1, reopened);
+    }
+
+    /**
+     * [tag:ve_ecu_restart] Stop's burn waits for its answer when the link is closed: what it did is read from the ECU's
+     * tune afterwards, and nothing is sent again.
+     */
+    @Test
+    void aBurnOnItsWayWhenTheLinkIsClosedIsNotSentAgain() throws Exception {
+        consoleOpensTheLinkAgain();
+        wroteLive();
+        int cells = unburnedCells();
+        ticks(up(100), 0.5);
+        CountDownLatch gate = new CountDownLatch(1);
+        ecu.burnGate = gate;
+        try {
+            press(pane.start);
+            ticks(up(100), 1);
+            ecu.restart();
+            tick(up(1));
+            assertEquals(1, reopened);
+            linkIsBack();
+        } finally {
+            gate.countDown();
+        }
+        ticks(up(2), 2);
+        assertTrue(ecu.burnsAsked <= 1, "burns " + ecu.burnsAsked);
+        assertEquals("", line());
+        assertFalse(flashLacksTheTune());
+        String text = pane.liveState.getText();
+        assertTrue(text.startsWith("The ECU restarted, so it runs the burned VE again. The " + cells
+            + " cells not burned yet are gone."), text);
+        ecu.burnGate = null;
+        wroteLive();
+    }
+
+    /** [tag:ve_trim_debt_ecu] The live data of every link tells anew which ECU it leads to. */
+    @Test
+    void theLiveDataTellsWhichEcuIsOnTheLink() throws Throwable {
+        loseLink();
+        onEdt(() -> {
+            assertNull(pane.liveEcuForUnitTest().id(), "no link");
+            ini = VeAutotuneTestModel.serialIni();
+            context.iniFileState.setIniFileModelForTest(ini);
+        });
+        IniFileModel poll = IniFileReaderUtil.readIniFile(IniFileReaderUtil.read(new ByteArrayInputStream(
+            ("signature = \"poll\"\n[OutputChannels]\n" + VeEcuWatch.SERIAL
+                + " = scalar, U32, 0, \"\", 1, 0\n").getBytes(StandardCharsets.UTF_8))), "",
+            mock(IniFileMetaInfo.class));
+        for (byte serial = 5; serial <= 6; serial++) {
+            String name = VeEcuWatch.name(serial);
+            linkIsBack();
+            onEdt(() -> assertNull(pane.liveEcuForUnitTest().id(), "no live data yet"));
+            SensorCentral.getInstance().grabSensorValues(new byte[]{0, serial, 0, 0, 0}, poll, null);
+            onEdt(() -> assertEquals(name, pane.liveEcuForUnitTest().id()));
+            loseLink();
+        }
+    }
+
+    /** How often the console closed the link and connected again ({@link VeAutotunePane#reopenLink}). */
+    private int reopened;
+
+    private void consoleOpensTheLinkAgain() {
+        pane.reopenLink = () -> {
+            reopened++;
+            link.close();
+            ConnectionStatusLogic.INSTANCE.setValue(ConnectionStatusValue.NOT_CONNECTED);
+            return true;
+        };
+    }
+
+    /** The ECU has run for a while, restarts, and the next frame shows it. */
+    private void restarts() throws Exception {
+        ticks(up(100), 0.5);
+        ecu.restart();
+        tick(up(1));
+    }
+
+    private int unburnedCells() {
+        int cells = Integer.parseInt(line().split(" ")[0]);
+        assertTrue(cells > 1, line());
+        return cells;
     }
 }

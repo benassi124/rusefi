@@ -18,7 +18,8 @@ import java.util.stream.Stream;
 /**
  * What the console must remember about learned trims that were moved into the VE and cleared in the ECU's RAM while its
  * flash may still hold them: they come back at the next key cycle, on top of a VE that already contains them. Saved
- * with the console's preferences, so that a console restart does not forget it; one record, bounded in size.
+ * with the console's preferences, so that a console restart does not forget it; one record per ECU
+ * ({@link VeTrimDebts}), bounded in size.
  * <p>
  * The trims belong to {@link #trimFreeVe}, the VE from before they were moved; {@link #movedVe} is the VE they were
  * moved into. A VE burned since contains them when it comes from the moved VE (in most cells the move changed, near
@@ -57,7 +58,14 @@ final class VeTrimDebt {
         UNKNOWN
     }
 
-    /** The firmware and VE table layout ({offset, size} per table) of the ECU, stamped when saved; null before. */
+    /** [tag:ve_trim_debt_ecu] The ECU this record is about; the node it is saved in says so ({@link VeTrimDebts}). */
+    String ecu = VeTrimDebts.UNNAMED;
+    /**
+     * [tag:ve_trim_debt_ecu] Of a record without an ECU's name: the ECUs that took a copy of it. An older console does
+     * not read this, and drops it when it saves the record.
+     */
+    final List<String> copiedTo = new ArrayList<>();
+    /** The firmware and VE table layout ({offset, size} per table) of the ECU ({@link #stamp}); null before. */
     @Nullable
     private String signature;
     @Nullable
@@ -75,6 +83,9 @@ final class VeTrimDebt {
      */
     private final List<double[][][]> earlierTrims = new ArrayList<>();
     private final List<String> burned = new ArrayList<>();
+    /** {@link #burned} without the VEs of {@link #burnUnsure}; null while all are sure. Not saved: then all stay. */
+    @Nullable
+    private List<String> surelyBurned;
     /**
      * The newest VE that VE Autotune itself wrote on top of one that holds the trims ({@link #wrote}), in
      * {@link #trimFreeVe} order; null before.
@@ -141,9 +152,13 @@ final class VeTrimDebt {
      * VE raises. A cell there still at its trim-free value (an upload that landed in part) would lose its positive trim
      * when the trims are cleared; in the VE VE Autotune last wrote ({@link #wrote}), which landed whole, such a cell is
      * the value it chose with the trims cleared. Any other VE burned replaces the remembered ones in flash, so they are
-     * forgotten.
+     * forgotten. Whatever became of the Burns before ({@link #burnUnsure}), this one is in flash now.
      */
     void burned(byte[][] ve) {
+        if (surelyBurned != null) {
+            flashHolds(ve);
+            return;
+        }
         if (!holdsTrims(ve)) {
             burned.clear();
             return;
@@ -165,6 +180,37 @@ final class VeTrimDebt {
         while (burned.size() > MAX_BURNED) {
             burned.remove(0);
         }
+    }
+
+    /**
+     * [tag:ve_ecu_restart] The last VEs {@link #burned} may not be in flash: a restarted ECU may have got their Burns.
+     * They stay remembered, and with them the ones from before that they replaced, until {@link #flashHolds} tells.
+     * @param before {@link #burned()} before them
+     */
+    void burnUnsure(List<String> before, boolean savedBefore) {
+        List<String> unsure = new ArrayList<>(burned);
+        unsure.removeAll(before);
+        burned.clear();
+        burned.addAll(before);
+        burned.addAll(unsure);
+        while (burned.size() > MAX_BURNED) {
+            burned.remove(0);
+        }
+        saved = savedBefore;
+        surelyBurned = new ArrayList<>(before);
+    }
+
+    /** {@link #burnUnsure}, and no tune was read since. */
+    boolean burnIsUnsure() {
+        return surelyBurned != null;
+    }
+
+    /** The ECU came up with this VE after {@link #burnUnsure}: whatever became of the Burns, it is in flash. */
+    void flashHolds(byte[][] ve) {
+        burned.clear();
+        burned.addAll(surelyBurned);
+        surelyBurned = null;
+        burned(ve);
     }
 
     /**
@@ -219,6 +265,8 @@ final class VeTrimDebt {
      */
     VeTrimDebt startingWith(byte[][] free, double[][][] trims, byte[][] holding) {
         VeTrimDebt debt = new VeTrimDebt(free, trims, holding, null);
+        debt.stamp(ecu, signature, tables);
+        debt.copiedTo.addAll(copiedTo);
         Stream.concat(Collections.singleton(flashTrims).stream(), earlierTrims.stream())
             .filter(earlier -> earlier != trims).limit(MAX_EARLIER).forEach(debt.earlierTrims::add);
         debt.burned.addAll(burned);
@@ -321,6 +369,14 @@ final class VeTrimDebt {
         return burned.isEmpty() && madeVe == null;
     }
 
+    /**
+     * {@link #unburned}, while Burns are in doubt ({@link #burnUnsure}) as the VE that the ECU came up with tells.
+     * @param flash that VE
+     */
+    boolean unburned(byte[][] flash) {
+        return surelyBurned == null ? unburned() : !holdsTrims(flash) && madeVe == null;
+    }
+
     /** The VE has the trim-free VE's layout. */
     private boolean fits(byte[][] ve) {
         if (ve.length != trimFreeVe.length) {
@@ -360,6 +416,19 @@ final class VeTrimDebt {
         return derivedFrom(ve, movedVe) || !Arrays.deepEquals(bridgeVe, trimFreeVe) && Arrays.deepEquals(ve, bridgeVe)
             || derivedFrom(ve, bridgeVe)
             || writtenVe != null && (Arrays.deepEquals(ve, writtenVe) || derivedFrom(ve, writtenVe));
+    }
+
+    /**
+     * [tag:ve_restore_after_move] The moved trims in this VE that the ECU's flash may still hold, newest first; none
+     * where the VE holds none.
+     */
+    List<double[][][]> heldBy(byte[][] ve) {
+        List<double[][][]> held = new ArrayList<>();
+        if (holdsTrims(ve)) {
+            held.add(flashTrims);
+            held.addAll(earlierTrims);
+        }
+        return held;
     }
 
     /**
@@ -520,6 +589,38 @@ final class VeTrimDebt {
         return this.signature != null && this.signature.equals(signature) && Arrays.deepEquals(this.tables, tables);
     }
 
+    /**
+     * [tag:ve_trim_debt_ecu] The ECU runs a VE that only this move, a Burn after it or VE Autotune's writes on it made,
+     * or the VE from before a move that was not burned, without its trims. A copied tune looks the same, so this proves
+     * less than the trims do ({@link #back}). A VE that is only near one of them proves nothing: live tuning takes
+     * another ECU there from the same starting VE. Neither does the VE from before once the move was burned: the ECU
+     * comes up with the burned one, and what runs without trims is a new ECU with the starting tune.
+     * @param trims the trims the ECU keeps now; null while they are not known
+     */
+    boolean ranOn(byte[][] ve, @Nullable double[][][] trims) {
+        if (!fits(ve)) {
+            return false;
+        }
+        if (Arrays.deepEquals(ve, trimFreeVe) || Arrays.deepEquals(ve, ownVe)) {
+            return trims != null && burned.isEmpty() && resumes(check(ve, trims));
+        }
+        int[] cellSizes = new int[ve.length];
+        for (int table = 0; table < ve.length; table++) {
+            cellSizes[table] = cellSize(table);
+        }
+        VeTrimMove.Ve kind = plan(new int[ve.length], cellSizes).kind(ve);
+        return kind == VeTrimMove.Ve.TARGET || kind == VeTrimMove.Ve.BETWEEN || moving && kind == VeTrimMove.Ve.MIXED
+            || containsTrims(ve) || writtenVe != null && Arrays.deepEquals(ve, writtenVe);
+    }
+
+    /**
+     * [tag:ve_trim_debt_ecu] The move is done, a VE with the trims in was burned and the ECU was asked to save the
+     * cleared trims: nothing waits on this record, so another one of the same ECU may take its place.
+     */
+    boolean owesNothing() {
+        return !moving && saved && !burned.isEmpty();
+    }
+
     static String digest(byte[][] ve) {
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
@@ -537,10 +638,26 @@ final class VeTrimDebt {
         }
     }
 
-    /** Saves the record for the ECU with this firmware and VE table layout. */
-    void save(Node node, String signature, int[][] tables) {
+    /** The record says which ECU, firmware and VE tables it is about. */
+    boolean stamped() {
+        return signature != null;
+    }
+
+    /** [tag:ve_trim_debt_ecu] Once, when the record is made: it never becomes another ECU's or firmware's. */
+    void stamp(String ecu, @Nullable String signature, @Nullable int[][] tables) {
+        this.ecu = ecu;
         this.signature = signature;
         this.tables = tables;
+    }
+
+    /** Saves the record for the ECU with this firmware and VE table layout. */
+    void save(Node node, String signature, int[][] tables) {
+        stamp(ecu, signature, tables);
+        saveTo(node);
+    }
+
+    /** Saves a {@link #stamped} record. */
+    void saveTo(Node node) {
         node.getConfig().clear();
         node.setProperty("version", VERSION);
         node.setProperty("signature", signature);
@@ -575,6 +692,9 @@ final class VeTrimDebt {
         if (ownVe != null) {
             node.setProperty("own_ve", encode(ownVe, size));
             node.setProperty("own_earlier", ownEarlier);
+        }
+        if (!copiedTo.isEmpty()) {
+            node.setProperty("copied_to", String.join(",", copiedTo));
         }
     }
 
@@ -719,6 +839,10 @@ final class VeTrimDebt {
                     return null;
                 }
                 debt.ownEarlier = node.getBoolProperty("own_earlier", false);
+            }
+            String copied = node.getProperty("copied_to", null);
+            if (copied != null) {
+                debt.copiedTo.addAll(Arrays.asList(copied.split(",")));
             }
             return debt;
         } catch (RuntimeException e) {

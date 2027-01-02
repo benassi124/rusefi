@@ -627,6 +627,30 @@ class VeLockedTrimReadsTest {
         }
     }
 
+    /** [tag:ve_ecu_restart] Tuning's Burn has a hidden tab look again: the engine stood for as long as it rested. */
+    @Test
+    void aBurnUnderAHiddenTabCountsNoRunOfAnEngineThatStood() throws Exception, IniParsingException {
+        onRig(false, true, true, rig -> {
+            Engine engine = new Engine(rig, 46, CRUISE);
+            begin(engine, PREVIEW);
+            engine.run(10, () -> {
+            });
+            engine.stand(20);
+            String line = box(rig);
+            assertTrue(NAMED.matcher(line).find(), line);
+            rig.pane.displayable = () -> true;
+            rig.pane.showingChanged(false);
+            rig.time += 300;
+            rig.pane.pauseForUnitTest(300);
+            rig.pane.engineWatch.poll(0);
+            rig.context.publishTuneBurn(rig.ecu.ram.clone());
+            assertTrue(rig.pane.timer.isRunning());
+            engine.stand(1);
+            assertFalse(rig.pane.timer.isRunning());
+            assertEquals(line, box(rig));
+        });
+    }
+
     /** Notes a wrong VE of the line, each place once. */
     private static void look(Engine engine, String at, List<String> wrong) {
         String fault = engine.wrong(box(engine.rig));

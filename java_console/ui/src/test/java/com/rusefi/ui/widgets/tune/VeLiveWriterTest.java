@@ -68,6 +68,34 @@ class VeLiveWriterTest {
         assertNotEquals(VeLiveWriter.State.PAUSED, dyno.writer.state());
     }
 
+    /**
+     * [tag:ve_ecu_restart] The tick that sees a write taken takes in the frames that came with the ECU's RAM. When
+     * these prove a restart, the write that is due next does not go out.
+     */
+    @Test
+    void aRestartProvenWhileAWriteIsTakenInSendsNothingMore() throws IniParsingException {
+        for (boolean restarted : new boolean[]{false, true}) {
+            VeLiveDyno dyno = writing();
+            dyno.ecu.uploadDelay = 3;
+            while (!dyno.writer.inFlight()) {
+                dyno.run(VeLiveDyno.hold(1, 1), 0.05);
+            }
+            // Another lean cell gets its readings meanwhile, and no tick sees that the ECU took the write.
+            VeLiveWriter writer = dyno.writer;
+            dyno.writer = null;
+            dyno.run(VeLiveDyno.hold(3, 3), 6);
+            assertTrue(writer.inFlight());
+            int edits = dyno.ecu.edits;
+            int writes = dyno.session.writes;
+            writer.tick(dyno.time, () -> {
+                dyno.ecu.oldTune = restarted;
+                return dyno.newestFrame;
+            }, dyno.engine.judgedTimes(), null);
+            assertEquals(writes + 1, dyno.session.writes, "taken in");
+            assertEquals(restarted ? edits : edits + 1, dyno.ecu.edits, "restarted " + restarted);
+        }
+    }
+
     @Test
     void anEditOfTheVeStopsWriting() throws IniParsingException {
         VeLiveDyno dyno = writing();

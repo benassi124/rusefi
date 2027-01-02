@@ -27,6 +27,7 @@ class VeTrimClearTest {
     private boolean running = true;
     private boolean uploadWaits;
     private boolean learns;
+    private boolean editsAllowed = true;
     /** What the link's thread sees of the newest frame: the engine running. */
     private boolean runningOnLink = true;
     /** The session's clock. */
@@ -65,6 +66,11 @@ class VeTrimClearTest {
             @Override
             public boolean uploadWaits() {
                 return uploadWaits;
+            }
+
+            @Override
+            public boolean editsAllowed() {
+                return editsAllowed;
             }
         }, () -> time, () -> 0, (read, asked) -> readBacks.add(read), ended::add);
     }
@@ -530,6 +536,101 @@ class VeTrimClearTest {
         assertFalse(VeTrimClear.fresh(-0.006, 0, true), "-0.6 % can reach 0 in 23 ms while the ECU learns");
         assertTrue(VeTrimClear.fresh(-0.18, 0.26, true));
         assertFalse(VeTrimClear.fresh(-0.18, 0.28, true));
+    }
+
+    /** [tag:ve_same_run] The trims were read before the ECU restarted: it may hold others now, positive ones too. */
+    @Test
+    void aZeroPlannedFromAReadBeforeARestart() {
+        ecu.holdTrimWrites = true;
+        begin(0);
+        ecu.releaseTrimWrite();
+        ecu.restarts++;
+        ecu.trims = new double[][][]{trims(0.05), trims(0.05)};
+        ecu.releaseTrimWrite();
+        assertEquals(1, ecu.trimWrites.size(), "the zero that waited is not sent");
+        assertEquals(1, ecu.trimWritesHeldBack);
+        assertTrue(ecu.heldTrimWrites.isEmpty(), "no further cell is asked for");
+        assertEquals(0.05, ecu.trims[0][1][3], 0);
+        assertEquals("the ECU restarted", ended.get(0).ended);
+        assertEquals(0, ecu.saves, "its flash holds the trims it runs now");
+    }
+
+    /** [tag:ve_same_run] The ECU restarts while the first zero waits for the link: the reason in Details. */
+    @Test
+    void aZeroHeldBackByALostLinkARestartOrAPermission() {
+        String waited = "a trim write was held back: it waited on the link too long";
+        assertEquals("the ECU restarted", heldBack(() -> ecu.restarts++));
+        assertEquals("the link to the ECU was lost", heldBack(() -> ecu.connection = new Object()));
+        assertEquals(waited, heldBack(() -> { }));
+        assertEquals("tune changes are not allowed now", heldBack(() -> editsAllowed = false));
+    }
+
+    /** What Details says when the console held a zero back on the link after this change. */
+    private String heldBack(Runnable change) {
+        ended.clear();
+        ecu.holdTrimWrites = true;
+        time += 30;
+        clear.begin(0, tunes.get(0), at(time));
+        ecu.heldTrimWrites.clear();
+        change.run();
+        ecu.lastZero.accept(null);
+        assertEquals(1, ended.size());
+        assertEquals(0, ended.get(0).sent);
+        return ended.get(0).ended;
+    }
+
+    /** [tag:ve_same_run] The ECU restarts before the read-back or its answer, or before the save. */
+    @Test
+    void aRestartBeforeTheReadBackOrTheSave() {
+        ecu.holdTrimWrites = true;
+        begin(0);
+        // The read-back waits for a VE write; the ECU restarts with its old trims meanwhile.
+        ecu.releaseTrimWrite();
+        uploadWaits = true;
+        ecu.releaseTrimWrite();
+        assertEquals(VeTrimClear.Step.CHECKING, clear.step());
+        ecu.restarts++;
+        ecu.trims = new double[][][]{trims(-0.18), trims(-0.03)};
+        uploadWaits = false;
+        tick(20.2);
+        assertEquals("a VE write needed the link", ended.get(0).ended);
+        assertFalse(ended.get(0).refused, "trims loaded again are no refusal");
+        assertNull(clear.off());
+        assertTrue(readBacks.isEmpty());
+        assertEquals(0, ecu.saves);
+    }
+
+    /** [tag:ve_same_run] The restart shows only once the read-back answers: it judges no zero, and nothing is saved. */
+    @Test
+    void aReadBackAnsweredAfterARestart() {
+        ecu.afterTrimWrite = () -> ecu.holdReads = true;
+        begin(0);
+        assertEquals(VeTrimClear.Step.CHECKING, clear.step());
+        ecu.restarts++;
+        ecu.trims = new double[][][]{trims(-0.18), trims(-0.03)};
+        ecu.answerHeldRead();
+        assertEquals("the ECU restarted before the read-back", ended.get(0).ended);
+        assertFalse(ended.get(0).checked);
+        assertNull(clear.off());
+        assertTrue(readBacks.isEmpty());
+        assertEquals(0, ecu.saves);
+    }
+
+    /** [tag:ve_same_run] The zeros went with the restart: a save would only write what the flash holds. */
+    @Test
+    void aRestartBeforeTheSaveGoesOut() {
+        ecu.loads = read -> {
+            // A VE write comes up while the read-back is judged.
+            uploadWaits = !ecu.trimWrites.isEmpty();
+            return VeLtftTrims.Load.LOADED;
+        };
+        begin(0);
+        assertEquals(VeTrimClear.Step.SAVING, clear.step());
+        ecu.restarts++;
+        uploadWaits = false;
+        tick(20.2);
+        assertEquals("the ECU restarted before the save", ended.get(0).ended);
+        assertEquals(0, ecu.saves);
     }
 
     @Test

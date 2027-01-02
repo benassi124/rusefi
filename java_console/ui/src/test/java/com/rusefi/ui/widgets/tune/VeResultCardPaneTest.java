@@ -61,7 +61,7 @@ class VeResultCardPaneTest {
     }
 
     private static VeResultCard card() {
-        return new VeResultCard(() -> { }, line -> { });
+        return new VeResultCard(() -> { }, () -> { }, line -> { });
     }
 
     /** One table of the given looks in a row. */
@@ -112,6 +112,8 @@ class VeResultCardPaneTest {
                 + "By these readings only. The tab cannot see an exhaust leak, engine knock, a wrong wideband or a "
                 + "wrong target table.\n", card.textForUnitTest());
             assertEquals("OK", card.ok.getText());
+            assertEquals("Save report", card.save.getText());
+            assertFalse(card.save.isEnabled(), "off until there is a report");
             sized(card, 939, 400);
             int above = -1;
             for (VeSessionResult.Line line : VeSessionResult.Line.values()) {
@@ -224,6 +226,7 @@ class VeResultCardPaneTest {
                 assertFalse(card.scroll.getVerticalScrollBar().isVisible(), at + ": nothing scrolls");
                 assertTrue(card.scroll.getViewport().getView().getHeight() <= card.scroll.getViewport().getHeight(), at);
                 assertTrue(whole(card, card.ok), at + ": OK");
+                assertTrue(whole(card, card.save), at + ": Save report");
                 for (JButton show : card.showButtons.values()) {
                     assertTrue(whole(card, show), at + ": " + show.getBounds());
                 }
@@ -274,7 +277,7 @@ class VeResultCardPaneTest {
         });
     }
 
-    private interface OnRig {
+    interface OnRig {
         void run(VeAutotuneLivePaneTest.Rig rig) throws Exception;
     }
 
@@ -295,40 +298,40 @@ class VeResultCardPaneTest {
         });
     }
 
-    private static void onRig(OnRig test) throws Exception, IniParsingException {
+    static void onRig(OnRig test) throws Exception, IniParsingException {
         onEdt(VeAutotuneTestModel.ini(), VeAutotuneTestModel.image(METRIC), null, test);
     }
 
     /** At cell 1/1. */
-    private static Map<String, Double> at(double rear, double front) {
+    static Map<String, Double> at(double rear, double front) {
         return frame(METRIC, 2000, 50, rear, front);
     }
 
-    private static Map<String, Double> onTarget() {
+    static Map<String, Double> onTarget() {
         return frame(METRIC, 3000, 70, 1.0, 1.0);
     }
 
-    private static void start(VeAutotuneLivePaneTest.Rig rig) {
+    static void start(VeAutotuneLivePaneTest.Rig rig) {
         rig.pane.start.doClick();
         assertTrue(rig.pane.liveActive(), rig.notes.toString());
     }
 
     /** Stop, and the refresh that shows the card. */
-    private static void stop(VeAutotuneLivePaneTest.Rig rig) {
+    static void stop(VeAutotuneLivePaneTest.Rig rig) {
         rig.pane.start.doClick();
         assertFalse(rig.pane.liveActive());
         refresh(rig);
     }
 
     /** The pane's own tick, with the cells looked at again: the stored looks may be 200 ms old. */
-    private static void refresh(VeAutotuneLivePaneTest.Rig rig) {
+    static void refresh(VeAutotuneLivePaneTest.Rig rig) {
         if (rig.pane.tableView.cells() != null) {
             rig.pane.tableView.cells().invalidate();
         }
         rig.pane.refresh();
     }
 
-    private static boolean shows(VeAutotuneLivePaneTest.Rig rig) {
+    static boolean shows(VeAutotuneLivePaneTest.Rig rig) {
         return rig.pane.resultCard.isVisible();
     }
 
@@ -366,7 +369,7 @@ class VeResultCardPaneTest {
     }
 
     /** A session that finished some cells and left Rear 1/1 at its session limit. */
-    private static void rideToTheLimit(VeAutotuneLivePaneTest.Rig rig, double rear) {
+    static void rideToTheLimit(VeAutotuneLivePaneTest.Rig rig, double rear) {
         rig.frames(at(rear, 1.0), 1);
         start(rig);
         rig.frames(onTarget(), 3);
@@ -539,7 +542,7 @@ class VeResultCardPaneTest {
         });
     }
 
-    private static void onTrims(OnRig test) throws Exception, IniParsingException {
+    static void onTrims(OnRig test) throws Exception, IniParsingException {
         onEdt(VeAutotuneTestModel.ini(), VeAutotuneTestModel.ltftCorrecting(VeAutotuneTestModel.image(METRIC)),
             new double[][][]{VeAutotuneTestModel.trims(0.04), VeAutotuneTestModel.trims(-0.02)}, test);
     }
@@ -671,7 +674,7 @@ class VeResultCardPaneTest {
         }
     }
 
-    private static void reconnect(VeAutotuneLivePaneTest.Rig rig) {
+    static void reconnect(VeAutotuneLivePaneTest.Rig rig) {
         rig.ecu.connection = new Object();
         rig.link();
         refresh(rig);
@@ -703,6 +706,37 @@ class VeResultCardPaneTest {
             assertFalse(shows(rig), rig.pane.dataState.getText());
             assertNoOutline(rig);
         });
+    }
+
+    /**
+     * [tag:ve_trim_debt_ecu] Another ECU with the same tune comes: the result is not about its cells. The same where a
+     * setting changed right before Stop had taken the readings already.
+     */
+    @Test
+    void anotherEcuClosesIt() throws Exception, IniParsingException {
+        for (boolean readings : new boolean[]{true, false}) {
+            onRig(rig -> {
+                rig.ecu.id = "first";
+                rig.pane.ecuTold();
+                rideToTheLimit(rig, 1.3);
+                if (!readings) {
+                    rig.ecu.edit(VeAutotuneLivePaneTest::otherTargetLoad);
+                    rig.pane.refresh();
+                    assertTrue(rig.pane.liveActive(), rig.pane.liveState.getText());
+                }
+                stop(rig);
+                assertTrue(shows(rig));
+                rig.disconnect();
+                refresh(rig);
+                rig.ecu.id = null;
+                reconnect(rig);
+                assertTrue(shows(rig), "it did not tell who it is");
+                rig.ecu.id = "second";
+                refresh(rig);
+                assertFalse(shows(rig), "readings " + readings);
+                assertNull(rig.pane.reportForUnitTest());
+            });
+        }
     }
 
     @Test
@@ -912,6 +946,7 @@ class VeResultCardPaneTest {
                 sized(rig.pane, size[0], high);
                 assertNoOverlap(rig, at);
                 assertTrue(whole(card, card.ok), at + ": OK");
+                assertTrue(whole(card, card.save), at + ": Save report");
                 assertEquals(0, card.scroll.getViewport().getViewPosition().y, at);
                 assertTrue(whole(card, card.showButtons.get(VeSessionResult.Line.DONE)), at);
                 assertTrue(inside(card, areas(card).get(0)), at + ": the first line");
@@ -946,6 +981,7 @@ class VeResultCardPaneTest {
                 sized(rig.pane, size[0], size[1]);
                 assertTrue(card.isVisible());
                 assertTrue(whole(card, card.ok), at);
+                assertTrue(whole(card, card.save), at);
                 assertTrue(card.getHeight() >= card.getMinimumSize().height, at + ": " + card.getBounds());
                 assertTrue(rig.pane.tableView.getHeight() >= rig.pane.tableView.heightFor(1),
                     at + ": " + rig.pane.tableView.getBounds());

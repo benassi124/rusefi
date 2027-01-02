@@ -416,6 +416,54 @@ class VeLeanRescuePaneTest {
         });
     }
 
+    /**
+     * [tag:ve_restore_after_move] The trims were moved before Start, the ECU learned new negative ones, and live tuning
+     * cleared some of those. A key cycle then brings back the VE from before the move with the trims that were moved.
+     */
+    @Test
+    void clearedTrimsStayOutOfTheFuelWhereTheMovedOnesComeBack() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            VeAutotuneLivePaneTest.Rig rig = rigOrFail(new double[][][]{trims(-0.18), trims(0)}, new Node());
+            Map<String, Double> starved = starved(0.22, -0.1);
+            Map<String, Double> stands = new java.util.HashMap<>(starved);
+            stands.put(VeSampleGates.RPM, 0.0);
+            rig.ecu.running = false;
+            rig.frames(stands, 2);
+            com.opensr5.ConfigurationImage before = rig.ecu.working.clone();
+            rig.pane.moveTrims.doClick();
+            rig.frames(stands, 2);
+            assertEquals(VeApplySequence.Phase.APPLIED, rig.pane.sequence.phase());
+            assertEquals(41, rig.rear(1, 1), 1e-9);
+            rig.ecu.trims = new double[][][]{trims(-0.1), trims(0)};
+            rig.ecu.running = true;
+            rig.frames(starved, 1);
+            rig.pane.start.doClick();
+            assertTrue(rig.pane.liveActive(), rig.notes.toString());
+            rig.frames(starved, 4);
+            assertEquals(16, rig.ecu.trimWrites.size());
+
+            rig.disconnect();
+            rig.pane.refresh();
+            rig.ecu.connection = new Object();
+            rig.ecu.ram = before.clone();
+            rig.ecu.working = before.clone();
+            rig.ecu.trims = new double[][][]{trims(-0.18), trims(0)};
+            rig.ecu.running = false;
+            rig.link();
+            rig.context.fireConfigImageChanged(rig.ecu.working);
+            rig.pane.refresh();
+            rig.frames(stands, 2);
+            assertFalse(rig.pane.liveActive());
+            assertTrue(rig.pane.restore.isEnabled());
+            rig.pane.restore.doClick();
+            rig.frames(stands, 1);
+            assertEquals(50, rig.rear(1, 1), 1e-9, "without the trim that starved it");
+            assertEquals(45, rig.rear(0, 4), 1e-9, "10 % less fuel than that, as at Start");
+            assertTrue(rig.pane.liveState.getText().contains("or richer where an old negative trim was cleared."),
+                rig.pane.liveState.getText());
+        });
+    }
+
     // Correction B: Restore starting VE on a running engine says what it takes out and asks.
 
     private static Map<String, Double> lean() {
@@ -611,10 +659,13 @@ class VeLeanRescuePaneTest {
             assertEquals(1, rig.ecu.saves, "the clear was saved");
             assertTrue(rig.pane.restore.isEnabled() || rig.pane.writer.session.writes > 0, "live tuning wrote");
             // A key cycle: the ECU restarts and loads its stored trims, which hold the clear.
+            starved.put(VeLtftTrims.LOAD_PENDING, 0.0);
+            rig.frames(starved, 0.1);
             Map<String, Double> loading = new java.util.HashMap<>(starved);
             loading.put(VeLtftTrims.LOAD_PENDING, 1.0);
             rig.frames(loading, 0.3);
             assertFalse(rig.pane.liveActive(), "the restart ends the session");
+            rig.reconnect();
             rig.frames(starved, 1);
             rig.pane.restore.doClick();
             String note = rig.pane.liveState.getText();

@@ -423,8 +423,11 @@ class VeChecklistFoldTest {
             move(rig);
             Map<String, Double> loading = good();
             loading.put(VeLtftTrims.LOAD_PENDING, 1.0);
-            assertStartRefuses(rig, loading, VeAutotunePane.STILL_LOADING);
-            show(rig, good(), 3);
+            assertStartRefuses(rig, loading, VeAutotunePane.START_WAITS);
+            // Another action ends that wait; else Start would go on by itself.
+            rig.pane.reset.doClick();
+            show(rig, good(), 4);
+            assertFalse(rig.pane.liveActive());
             assertTrue(card(rig).isFolded(), card(rig).textForUnitTest());
         });
     }

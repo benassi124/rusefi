@@ -174,10 +174,27 @@ final class VeLtftTrims {
         private Object runningOn;
         private double runningSince;
         private double runningLast;
+        /**
+         * [tag:ve_ecu_restart] The uptime rises as fast as the frames' own clock; more time than this lost between two
+         * frames is a restart that was seen late, when the uptime was already past the old one.
+         */
+        static final double LOST_SECONDS = 10;
+        /** The connection the last values below are of; NaN while it did not report one. */
         @Nullable
-        private Object uptimeOn;
-        private double uptime;
-        private int restarts;
+        private Object seenOn;
+        private double upLast = Double.NaN;
+        private double upLastAt = Double.NaN;
+        private double pendingLast = Double.NaN;
+        private double errorLast = Double.NaN;
+        /** Raised on the EDT alone; the link's thread asks it right before a write ([tag:ve_same_run]). */
+        private volatile int restarts;
+        /**
+         * [tag:ve_ecu_restart] An ECU restart on this connection was proven, so what was read of its tune is of the
+         * power-up before. It stays set: only a new connection reads the tune again.
+         */
+        @Nullable
+        private Object restartedOn;
+        private boolean restartTaken = true;
 
         /**
          * One live frame.
@@ -187,14 +204,10 @@ final class VeLtftTrims {
             if (connection == null || frame.values.isEmpty()) {
                 return false;
             }
-            double up = frame.get(UPTIME);
-            if (connection == uptimeOn && up < uptime) {
-                // The ECU restarted on a link that outlived it.
+            if (restarted(frame, connection)) {
+                restartedOn = connection;
+                restartTaken = false;
                 forget();
-            }
-            if (!Double.isNaN(up)) {
-                uptimeOn = connection;
-                uptime = up;
             }
             if (frame.get(LOAD_PENDING) >= 0.5) {
                 // The ECU powered up again and queued a new read.
@@ -219,9 +232,66 @@ final class VeLtftTrims {
             return true;
         }
 
-        /** Counts what {@link #forget} was told: trims read at another count are of a power-up before. */
+        /**
+         * [tag:ve_ecu_restart] Whether this frame proves that the ECU restarted on a link that outlived it. An ECU that
+         * reports its uptime proves it with that alone: the uptime went back, or fell behind by {@link #LOST_SECONDS}.
+         * Without an uptime a load signal that rises proves it, as the firmware raises them at power-up only: the
+         * pending load, or the error without a pending load before it. A pending load that ends in the error is the
+         * firmware's time-out. The first frame of a connection proves nothing, and a missing value keeps the last one.
+         *
+         * <p>The console reads the ECU's tune once per connection. After such a restart its copy, and so every write,
+         * Burn and trim move of this tab, would be about a tune the ECU does not run: it lost what was not burned, and
+         * its stored trims are back. So nothing more goes out on this connection. The tab closes it and lets the
+         * console connect again; the tune read then decides as after any lost link. Where the console cannot do that by
+         * itself the session ends, and the tab refuses to change the tune until the user connected again.
+         */
+        private boolean restarted(VeAutotuneFrame frame, Object connection) {
+            double up = frame.get(UPTIME);
+            double pending = frame.get(LOAD_PENDING);
+            double error = frame.get(LOAD_ERROR);
+            if (connection != seenOn) {
+                seenOn = connection;
+                upLast = Double.NaN;
+                upLastAt = Double.NaN;
+                pendingLast = Double.NaN;
+                errorLast = Double.NaN;
+            }
+            boolean proven;
+            if (!Double.isNaN(up) || !Double.isNaN(upLast)) {
+                proven = up < upLast || frame.time - upLastAt - (up - upLast) > LOST_SECONDS;
+            } else {
+                proven = pendingLast < 0.5 && pending >= 0.5
+                    || !(pendingLast >= 0.5) && error >= 0.5 && errorLast < 0.5;
+            }
+            if (!Double.isNaN(up)) {
+                upLast = up;
+                upLastAt = frame.time;
+            }
+            pendingLast = Double.isNaN(pending) ? pendingLast : pending;
+            errorLast = Double.isNaN(error) ? errorLast : error;
+            return proven;
+        }
+
+        /** True once per proven restart on this connection, for the tab to act on ([tag:ve_ecu_restart]). */
+        boolean takeRestart(@Nullable Object connection) {
+            if (restartTaken || !restartedOn(connection)) {
+                return false;
+            }
+            restartTaken = true;
+            return true;
+        }
+
+        /**
+         * Counts what {@link #forget} was told: trims read at another count are of a power-up before. It also rises
+         * with every frame of a load that waits, as a read during it counts for nothing.
+         */
         int restarts() {
             return restarts;
+        }
+
+        /** An ECU restart was proven on this connection: the console's copy of its tune is old. */
+        boolean restartedOn(@Nullable Object connection) {
+            return connection != null && connection == restartedOn;
         }
 
         /** The ECU restarted: what was known, and every read of the trims so far, is about the power-up before. */

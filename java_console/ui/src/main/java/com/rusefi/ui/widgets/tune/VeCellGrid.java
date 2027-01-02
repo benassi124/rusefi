@@ -221,11 +221,33 @@ final class VeCellGrid extends JPanel {
         table.setFocusTraversalKeys(KeyboardFocusManager.BACKWARD_TRAVERSAL_KEYS, new HashSet<>(Arrays.asList(
             KeyStroke.getKeyStroke(KeyEvent.VK_TAB, KeyEvent.SHIFT_DOWN_MASK),
             KeyStroke.getKeyStroke(KeyEvent.VK_TAB, KeyEvent.SHIFT_DOWN_MASK | KeyEvent.CTRL_DOWN_MASK))));
+        // [tag:ve_arrow_keys] The look moves the selected cell with the arrows, and selects more with Shift. Its Ctrl
+        // with an arrow, the space bar or the backslash takes the frame off the selected cells, but L acts on those:
+        // here Ctrl adds nothing to an arrow, and the other two do nothing. Home and End stay in the row, and with Ctrl
+        // in the column, as in Tuning's tables; the look has them the other way round.
+        InputMap moves = table.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        for (String shift : new String[]{"", "shift "}) {
+            String action = shift.isEmpty() ? "" : "ExtendSelection";
+            for (String keypad : new String[]{"", "KP_"}) {
+                moves.put(KeyStroke.getKeyStroke(shift + "ctrl " + keypad + "UP"), "selectPreviousRow" + action);
+                moves.put(KeyStroke.getKeyStroke(shift + "ctrl " + keypad + "DOWN"), "selectNextRow" + action);
+                moves.put(KeyStroke.getKeyStroke(shift + "ctrl " + keypad + "LEFT"), "selectPreviousColumn" + action);
+                moves.put(KeyStroke.getKeyStroke(shift + "ctrl " + keypad + "RIGHT"), "selectNextColumn" + action);
+            }
+            moves.put(KeyStroke.getKeyStroke(shift + "HOME"), "selectFirstColumn" + action);
+            moves.put(KeyStroke.getKeyStroke(shift + "END"), "selectLastColumn" + action);
+            moves.put(KeyStroke.getKeyStroke(shift + "ctrl HOME"), "selectFirstRow" + action);
+            moves.put(KeyStroke.getKeyStroke(shift + "ctrl END"), "selectLastRow" + action);
+        }
+        moves.put(KeyStroke.getKeyStroke("ctrl SPACE"), "none");
+        moves.put(KeyStroke.getKeyStroke("ctrl BACK_SLASH"), "none");
         table.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_L, 0), "veLock");
         table.getActionMap().put("veLock", new AbstractAction() {
             @Override
             public void actionPerformed(java.awt.event.ActionEvent e) {
-                (lock.isEnabled() ? lock : unlock).actionPerformed(e);
+                if (showsSelection()) {
+                    (lock.isEnabled() ? lock : unlock).actionPerformed(e);
+                }
             }
         });
         table.addFocusListener(new FocusAdapter() {
@@ -812,6 +834,42 @@ final class VeCellGrid extends JPanel {
         return selected;
     }
 
+    /**
+     * [tag:ve_arrow_keys] The middle of a selected cell is in sight. With none in sight this brings the cell with the
+     * frame there, as an arrow does, so that the next L acts on what the tuner sees; the first selected one where a
+     * second Ctrl+click left the frame on a cell that is not selected. Yes while the table has no size.
+     */
+    private boolean showsSelection() {
+        Rectangle seen = table.getVisibleRect();
+        if (seen.isEmpty()) {
+            return true;
+        }
+        int axis = table.getColumnModel().getColumn(0).getWidth();
+        List<int[]> selected = selectedCells();
+        for (int[] cell : selected) {
+            Rectangle block = table.getCellRect(data.rows - 1 - cell[0], cell[1] + 1, true);
+            if (block.getCenterX() >= seen.x + axis && seen.contains(block.getCenterX(), block.getCenterY())) {
+                return true;
+            }
+        }
+        int row = table.getSelectionModel().getLeadSelectionIndex();
+        int column = table.getColumnModel().getSelectionModel().getLeadSelectionIndex();
+        if (!selected.isEmpty() && !table.isCellSelected(row, column)) {
+            row = data.rows - 1 - selected.get(0)[0];
+            column = selected.get(0)[1] + 1;
+        }
+        if (row >= 0) {
+            bringIntoView(row, column);
+        }
+        return false;
+    }
+
+    /** Clear of the load axis, which stays at the left edge; the view does not go back to the engine at once. */
+    private void bringIntoView(int row, int column) {
+        table.scrollRectToVisible(withAxis(table.getCellRect(row, column, true)));
+        handScrolled();
+    }
+
     /** [tag:ve_result_card] Outlined cells as stored {row, col}; never a selection, so Lock cells does not act on them. */
     private List<int[]> outlined = Collections.emptyList();
 
@@ -1017,6 +1075,21 @@ final class VeCellGrid extends JPanel {
     void handScrolled() {
         handScrolled = true;
         handScrolledAt = cells.now();
+    }
+
+    /**
+     * [tag:ve_arrow_keys] This table comes where that one goes: the same cell is selected here, unless cells are
+     * already. No move by hand: the view goes on following the running point.
+     */
+    void takeCellOf(VeCellGrid other) {
+        int row = other.table.getSelectionModel().getLeadSelectionIndex();
+        int column = other.table.getColumnModel().getSelectionModel().getLeadSelectionIndex();
+        if (table.getSelectedRow() < 0 && row >= 0 && row < table.getRowCount() && column > 0
+            && column < table.getColumnCount()) {
+            table.setRowSelectionInterval(row, row);
+            table.setColumnSelectionInterval(column, column);
+        }
+        handScrolled = false;
     }
 
     /**
@@ -1390,7 +1463,25 @@ final class VeCellGrid extends JPanel {
         @Override
         public void changeSelection(int row, int column, boolean toggle, boolean extend) {
             // The load column only names the rows.
-            super.changeSelection(row, Math.max(1, column), toggle, extend);
+            int value = Math.max(1, column);
+            super.changeSelection(row, value, toggle, extend);
+            // [tag:ve_arrow_keys] A click moves nothing under the pointer.
+            if (row < 0 || EventQueue.getCurrentEvent() instanceof MouseEvent) {
+                return;
+            }
+            // JTable leaves the cell under the load axis. Also at an edge, where nothing changes.
+            bringIntoView(row, value);
+            // An open hover text is another cell's now; Swing closes one on a press only.
+            ToolTipManager.sharedInstance().mousePressed(new MouseEvent(this, MouseEvent.MOUSE_PRESSED, 0, 0, 0, 0, 0,
+                false));
+        }
+
+        /** [tag:ve_arrow_keys] The hover text of the cell with the frame, which Swing shows with Ctrl+F1. */
+        @Override
+        public String getToolTipText() {
+            int row = getSelectionModel().getLeadSelectionIndex();
+            int column = getColumnModel().getSelectionModel().getLeadSelectionIndex();
+            return row < 0 || column < 0 ? null : hoverText(describe(row, column, "\n"));
         }
 
         @Override

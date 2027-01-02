@@ -28,7 +28,7 @@ import java.util.function.DoubleSupplier;
  * is nothing left to save, and {@link #note} says so if the VE in flash was changed meanwhile.
  */
 final class VeTrimClearSave {
-    /** A command the ECU has not confirmed by then counts as not taken: the command queue waits 3 s for it. */
+    /** A command the ECU has not answered by then counts as not taken; an answer that comes later still counts. */
     static final double NO_ANSWER_SECONDS = 3.5;
     /** After the first try the ECU did not answer; twice as long after each further one. */
     static final double RETRY_SECONDS = 5;

@@ -394,6 +394,81 @@ class VeLeanRescueTest {
         assertTrue(proof.beforeRun(boot, new Object()));
     }
 
+    /** A frame of the load signals alone; NaN leaves the channel out, as an ECU that does not report it. */
+    private static VeAutotuneFrame boot(double time, double up, double pending, double error) {
+        VeAutotuneFrame frame = gaveUp(time, 0);
+        frame.values.remove(VeLtftTrims.LOAD_PENDING);
+        frame.values.remove(VeLtftTrims.LOAD_ERROR);
+        double[] values = {up, pending, error};
+        String[] channels = {VeLtftTrims.UPTIME, VeLtftTrims.LOAD_PENDING, VeLtftTrims.LOAD_ERROR};
+        for (int i = 0; i < values.length; i++) {
+            if (!Double.isNaN(values[i])) {
+                frame.values.put(channels[i], values[i]);
+            }
+        }
+        return frame;
+    }
+
+    /** Whether any of these frames of one connection proved a restart. */
+    private static boolean restarted(VeAutotuneFrame... frames) {
+        VeLtftTrims.Proof proof = new VeLtftTrims.Proof();
+        Object connection = new Object();
+        for (VeAutotuneFrame frame : frames) {
+            proof.frame(frame, connection);
+        }
+        boolean restarted = proof.restartedOn(connection);
+        assertEquals(restarted, proof.takeRestart(connection));
+        return restarted;
+    }
+
+    /** [tag:ve_ecu_restart] An ECU that reports its uptime proves a restart with that alone. */
+    @Test
+    void theUptimeProvesARestart() {
+        double no = Double.NaN;
+        assertTrue(restarted(boot(0, 100, 0, 0), boot(0.1, 1, 0, 0)), "it went back");
+        assertFalse(restarted(boot(0, 100, 0, 0), boot(0.1, 100, 0, 0), boot(1, 101, 0, 0)));
+        assertTrue(restarted(boot(0, 5, 0, 0), boot(60, 45, 0, 0)), "seen late: 20 s are missing");
+        assertFalse(restarted(boot(0, 5, 0, 0), boot(60, 56, 0, 0)), "9 s");
+        assertFalse(restarted(boot(0, 100, 0, 0), boot(60, no, 0, 0), boot(61, 161, 0, 0)), "missing in one frame");
+        assertTrue(restarted(boot(0, 100, 0, 0), boot(0.1, no, 0, 0), boot(0.2, 1, 0, 0)));
+        assertFalse(restarted(boot(0, 100, 0, 0), boot(0.1, 100, 1, 0), boot(0.2, 100, 0, 1), boot(0.3, no, 1, 0)),
+            "the load signals prove nothing then");
+    }
+
+    /** [tag:ve_ecu_restart] Without an uptime a load signal that rises on a connection already seen proves it. */
+    @Test
+    void withoutAnUptimeTheLoadProvesARestart() {
+        double no = Double.NaN;
+        assertTrue(restarted(boot(0, no, 0, 0), boot(0.1, no, 1, 0)), "a new load waits");
+        assertTrue(restarted(boot(0, no, 0, 0), boot(0.1, no, 0, 1)), "it timed out unseen");
+        assertFalse(restarted(boot(0, no, 1, 0), boot(0.1, no, 1, 0), boot(0.2, no, 0, 0)), "this power-up's load");
+        assertFalse(restarted(boot(0, no, 1, 0), boot(5, no, 0, 1), boot(6, no, 0, 1)), "its time-out");
+        assertFalse(restarted(boot(0, no, 1, 0), boot(1, no, no, no), boot(2, no, 1, 0)), "missing in one frame");
+        assertFalse(restarted(boot(0, no, no, no), boot(60, no, no, no)), "the ECU reports neither");
+        assertFalse(restarted(boot(0, no, no, no), boot(0.1, no, 1, 1)), "nothing to compare with");
+    }
+
+    @Test
+    void aProvenRestartIsTakenOnceAndStaysWithItsConnection() {
+        VeLtftTrims.Proof proof = new VeLtftTrims.Proof();
+        Object before = new Object();
+        Object after = new Object();
+        proof.frame(boot(0, 100, 0, 0), before);
+        assertFalse(proof.takeRestart(before));
+        proof.frame(boot(1, 3, 0, 0), after);
+        assertFalse(proof.restartedOn(before) || proof.restartedOn(after), "the first frame of another connection");
+        proof.frame(boot(2, 1, 0, 0), after);
+        assertFalse(proof.takeRestart(before) || proof.takeRestart(null));
+        assertTrue(proof.takeRestart(after));
+        assertFalse(proof.takeRestart(after), "taken");
+        proof.forget();
+        proof.frame(boot(3, 2, 0, 0), after);
+        assertTrue(proof.restartedOn(after), "its tune is not read again");
+        assertFalse(proof.restartedOn(before) || proof.restartedOn(null));
+        proof.frame(boot(4, 0, 0, 0), after);
+        assertTrue(proof.takeRestart(after), "once more");
+    }
+
     /** A trim table whose INI shifts its values gets no zero bytes: the console does not read it that way either. */
     @Test
     void aTranslatedTrimTableGetsNoZeroBytes() throws IniParsingException {
